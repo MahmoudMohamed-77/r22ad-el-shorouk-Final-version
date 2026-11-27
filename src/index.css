@@ -1,0 +1,36 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Subtle horizontal scrollbar for high-density spreadsheet view */
+.spreadsheet-scroll::-webkit-scrollbar {
+  height: 10px;
+  width: 10px;
+}
+
+.spreadsheet-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+.spreadsheet-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 5px;
+  border: 2px solid #f1f5f9;
+}
+
+.spreadsheet-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "راصد الشروق | Shorouk Resale Radar",
+  "description": "منظومة تجميع وتحليل عقارات الشروق ريسيل ومن المالك مباشرة من دوبيزل والمواقع العقارية",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
