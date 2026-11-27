@@ -307,7 +307,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Shorouk Resale Radar server listening on http://0.0.0.0:${PORT}`);
+    console.log(`Shorouk Pulse server listening on http://0.0.0.0:${PORT}`);
     void warmupStartpageSession();
   });
 }

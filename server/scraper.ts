@@ -1818,79 +1818,113 @@ async function acquireStartpageCookie(): Promise<string> {
   }
   startpageCookiePromise = (async () => {
     const probeUrl = 'https://www.startpage.com/sp/search?query=shorouk';
-    const controller1 = new AbortController();
-    const t1 = setTimeout(() => controller1.abort(), 12000);
-    let res1: Response;
-    try {
-      res1 = await fetch(probeUrl, {
-        redirect: 'manual',
-        signal: controller1.signal,
-        headers: {
-          'User-Agent': STARTPAGE_UA,
-          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-          'Accept-Language': 'ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7',
-        },
-      });
-    } finally {
-      clearTimeout(t1);
+    let lastError: Error | null = null;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((r) => setTimeout(r, attempt * 400));
+      }
+
+      const controller1 = new AbortController();
+      const t1 = setTimeout(() => controller1.abort(), 12000);
+      let res1: Response;
+      try {
+        res1 = await fetch(probeUrl, {
+          redirect: 'manual',
+          signal: controller1.signal,
+          headers: {
+            'User-Agent': STARTPAGE_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+            'Accept-Language': 'ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7',
+          },
+        });
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        continue;
+      } finally {
+        clearTimeout(t1);
+      }
+
+      if (res1.status >= 300) {
+        lastError = new Error(`Startpage challenge probe returned HTTP ${res1.status}`);
+        continue;
+      }
+
+      const cookies1 = typeof res1.headers.getSetCookie === 'function' ? res1.headers.getSetCookie() : [];
+      const html1 = await res1.text();
+      const $ = cheerio.load(html1);
+      const challengeJson = $('#anubis_challenge').html()?.trim();
+
+      if (!challengeJson) {
+        const simpleCookie = cookies1.map((c) => c.split(';')[0]).join('; ');
+        if (simpleCookie) {
+          startpageSessionCache = { cookie: simpleCookie, acquiredAt: Date.now() };
+        }
+        return simpleCookie;
+      }
+
+      const ch = JSON.parse(challengeJson) as {
+        challenge?: { id?: string; randomData?: string };
+        rules?: { difficulty?: number };
+      };
+      const challengeId = ch.challenge?.id || '';
+      const randomData = ch.challenge?.randomData || '';
+      const difficulty = Math.min(Math.max(Number(ch.rules?.difficulty) || 4, 1), 7);
+
+      const startMs = Date.now();
+      const { nonce, hash } = await solveAnubisWithWorkers(randomData, difficulty);
+      const elapsedMs = Math.max(Date.now() - startMs, 150);
+
+      const cookieHeader1 = cookies1.map((c) => c.split(';')[0]).join('; ');
+      const passUrl = `https://www.startpage.com/.within.website/x/cmd/anubis/api/pass-challenge?id=${encodeURIComponent(
+        challengeId
+      )}&response=${hash}&nonce=${nonce}&redir=${encodeURIComponent(probeUrl)}&elapsedTime=${elapsedMs}`;
+
+      const controller2 = new AbortController();
+      const t2 = setTimeout(() => controller2.abort(), 12000);
+      let res2: Response;
+      try {
+        res2 = await fetch(passUrl, {
+          redirect: 'manual',
+          signal: controller2.signal,
+          headers: {
+            'User-Agent': STARTPAGE_UA,
+            Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+            'Accept-Language': 'ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7',
+            Referer: probeUrl,
+            Cookie: cookieHeader1,
+          },
+        });
+      } catch (err) {
+        lastError = err instanceof Error ? err : new Error(String(err));
+        continue;
+      } finally {
+        clearTimeout(t2);
+      }
+
+      const cookies2 = typeof res2.headers.getSetCookie === 'function' ? res2.headers.getSetCookie() : [];
+      const hasAuthCookie = cookies2.some((c) => c.trim().startsWith('spchal-auth='));
+      if (!hasAuthCookie) {
+        lastError = new Error(
+          `تعذر إتمام التحقق الأمني لمحرك البحث (HTTP ${res2.status})`
+        );
+        continue;
+      }
+
+      const merged = new Map<string, string>();
+      for (const c of [...cookies1, ...cookies2]) {
+        const kv = c.split(';')[0];
+        const eq = kv.indexOf('=');
+        if (eq > 0) merged.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim());
+      }
+      const finalCookie = Array.from(merged.entries())
+        .map(([k, v]) => `${k}=${v}`)
+        .join('; ');
+      startpageSessionCache = { cookie: finalCookie, acquiredAt: Date.now() };
+      return finalCookie;
     }
 
-    const cookies1 = typeof res1.headers.getSetCookie === 'function' ? res1.headers.getSetCookie() : [];
-    const html1 = await res1.text();
-    const $ = cheerio.load(html1);
-    const challengeJson = $('#anubis_challenge').html()?.trim();
-
-    if (!challengeJson) {
-      const simpleCookie = cookies1.map((c) => c.split(';')[0]).join('; ');
-      startpageSessionCache = { cookie: simpleCookie, acquiredAt: Date.now() };
-      return simpleCookie;
-    }
-
-    const ch = JSON.parse(challengeJson) as {
-      challenge?: { id?: string; randomData?: string };
-      rules?: { difficulty?: number };
-    };
-    const challengeId = ch.challenge?.id || '';
-    const randomData = ch.challenge?.randomData || '';
-    const difficulty = Math.min(Math.max(Number(ch.rules?.difficulty) || 4, 1), 7);
-
-    const startMs = Date.now();
-    const { nonce, hash } = await solveAnubisWithWorkers(randomData, difficulty);
-    const elapsedMs = Math.max(Date.now() - startMs, 80);
-
-    const cookieHeader1 = cookies1.map((c) => c.split(';')[0]).join('; ');
-    const passUrl = `https://www.startpage.com/.within.website/x/cmd/anubis/api/pass-challenge?id=${encodeURIComponent(
-      challengeId
-    )}&response=${hash}&nonce=${nonce}&redir=${encodeURIComponent(probeUrl)}&elapsedTime=${elapsedMs}`;
-
-    const controller2 = new AbortController();
-    const t2 = setTimeout(() => controller2.abort(), 12000);
-    let res2: Response;
-    try {
-      res2 = await fetch(passUrl, {
-        redirect: 'manual',
-        signal: controller2.signal,
-        headers: {
-          'User-Agent': STARTPAGE_UA,
-          Cookie: cookieHeader1,
-        },
-      });
-    } finally {
-      clearTimeout(t2);
-    }
-
-    const cookies2 = typeof res2.headers.getSetCookie === 'function' ? res2.headers.getSetCookie() : [];
-    const merged = new Map<string, string>();
-    for (const c of [...cookies1, ...cookies2]) {
-      const kv = c.split(';')[0];
-      const eq = kv.indexOf('=');
-      if (eq > 0) merged.set(kv.slice(0, eq).trim(), kv.slice(eq + 1).trim());
-    }
-    const finalCookie = Array.from(merged.entries())
-      .map(([k, v]) => `${k}=${v}`)
-      .join('; ');
-    startpageSessionCache = { cookie: finalCookie, acquiredAt: Date.now() };
-    return finalCookie;
+    throw lastError || new Error('تعذر تهيئة جلسة البحث الحي عبر الإنترنت.');
   })();
 
   try {
@@ -1901,7 +1935,8 @@ async function acquireStartpageCookie(): Promise<string> {
 }
 
 async function getStartpageCookie(forceRefresh = false): Promise<string> {
-  if (!forceRefresh && startpageSessionCache && Date.now() - startpageSessionCache.acquiredAt < 30 * 60 * 1000) {
+  // Startpage spchal-auth JWT expires after 5 minutes; refresh proactively at 4 minutes
+  if (!forceRefresh && startpageSessionCache && Date.now() - startpageSessionCache.acquiredAt < 4 * 60 * 1000) {
     return startpageSessionCache.cookie;
   }
   return acquireStartpageCookie();
@@ -1922,7 +1957,11 @@ interface StartpageHit {
 }
 
 async function fetchStartpageResultsPage(query: string, page: number): Promise<StartpageHit[]> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((r) => setTimeout(r, attempt * 350));
+    }
+
     const cookie = await getStartpageCookie(attempt > 0);
     const searchUrl = `https://www.startpage.com/sp/search?query=${encodeURIComponent(query)}&page=${page}`;
     const controller = new AbortController();
@@ -1930,23 +1969,33 @@ async function fetchStartpageResultsPage(query: string, page: number): Promise<S
     let response: Response;
     try {
       response = await fetch(searchUrl, {
+        redirect: 'manual',
         signal: controller.signal,
         headers: {
           'User-Agent': STARTPAGE_UA,
           Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
           'Accept-Language': 'ar-EG,ar;q=0.9,en-US;q=0.8,en;q=0.7',
+          Referer: 'https://www.startpage.com/',
           Cookie: cookie,
         },
       });
+    } catch {
+      startpageSessionCache = null;
+      continue;
     } finally {
       clearTimeout(timeout);
+    }
+
+    // Never follow redirects to localhost/127.0.0.1 tarpits; refresh session instead
+    if (response.status >= 300 && response.status < 400) {
+      startpageSessionCache = null;
+      continue;
     }
 
     const html = await response.text();
     if (html.includes('id="anubis_challenge"') || response.status === 403 || response.status === 429) {
       startpageSessionCache = null;
-      if (attempt === 0) continue;
-      return [];
+      continue;
     }
 
     if (!response.ok) {
@@ -2169,7 +2218,12 @@ async function scrapePortalViaStartpage(params: {
   for (const q of queries) {
     for (let offset = 0; offset < pagesPerQuery; offset += 1) {
       const pageNum = basePage + offset;
-      const hits = await fetchStartpageResultsPage(q, pageNum);
+      let hits: StartpageHit[] = [];
+      try {
+        hits = await fetchStartpageResultsPage(q, pageNum);
+      } catch {
+        break;
+      }
       if (hits.length === 0) break;
       for (const h of hits) {
         if (seenUrls.has(h.url)) continue;

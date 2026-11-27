@@ -27,7 +27,7 @@ export function TopBar({ activeTab, onSelectTab, onExportCsv, hasListings }: Top
           onClick={() => onSelectTab('table')}
           className="text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-teal-700"
         >
-          راصد الشروق
+          نبض الشروق
         </button>
 
         {/* Zone 2: Clean single-line text navigation links */}
