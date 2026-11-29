@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import os from 'node:os';
 import { Worker } from 'node:worker_threads';
-import { GoogleGenAI, Type } from '@google/genai';
 import * as cheerio from 'cheerio';
 import type {
   AqarmapPriceGuideItem,
@@ -18,33 +17,15 @@ import type {
 } from '../src/types/listing.ts';
 import { validatePublicHttpUrl } from './security.ts';
 
-function isGeminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY?.trim());
-}
-
-function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) {
-    throw new Error(
-      'مفتاح GEMINI_API_KEY غير مضبوط. يرجى التأكد من إضافته في إعدادات الأسرار (Settings > Secrets).'
-    );
-  }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
-}
-
 const WEBSITE_DOMAINS: Record<Exclude<TargetWebsiteId, 'all'>, { domain: string; company: string }> = {
   dubizzle: { domain: 'dubizzle.com.eg', company: 'Dubizzle Egypt' },
   aqarmap: { domain: 'aqarmap.com.eg', company: 'Aqarmap' },
   propertyfinder: { domain: 'propertyfinder.eg', company: 'Property Finder' },
   bayut: { domain: 'bayut.eg', company: 'Bayut Egypt' },
   nawy: { domain: 'nawy.com', company: 'Nawy' },
+  opensooq: { domain: 'eg.opensooq.com', company: 'OpenSooq Egypt' },
+  mourjan: { domain: 'mourjan.com', company: 'Mourjan' },
+  facebook: { domain: 'facebook.com', company: 'Facebook' },
   olx: { domain: 'olx.com.eg', company: 'OLX Egypt' },
 };
 
@@ -60,8 +41,9 @@ export function inferCompanyFromUrl(rawUrl: string, fallbackCompany?: string): s
     if (host.includes('bayut')) return 'Bayut Egypt';
     if (host.includes('nawy')) return 'Nawy';
     if (host.includes('olx')) return 'OLX Egypt';
-    if (host.includes('opensooq')) return 'OpenSooq';
-    if (host.includes('facebook')) return 'Facebook';
+    if (host.includes('opensooq')) return 'OpenSooq Egypt';
+    if (host.includes('mourjan')) return 'Mourjan';
+    if (host.includes('facebook') || host.includes('fb.com')) return 'Facebook';
     if (host.includes('hatla2ee') || host.includes('akar')) return host;
     return host || 'مصدر خارجي';
   } catch {
@@ -669,138 +651,7 @@ export function normalizeListingRecord(
   };
 }
 
-const EXTRACTION_SCHEMA = {
-  type: Type.ARRAY,
-  items: {
-    type: Type.OBJECT,
-    properties: {
-      المنطقة: { type: Type.STRING, description: 'المنطقة أو الكمبوند داخل مدينة الشروق مثل الحي السابع، دار مصر، البروج، إسكان الشباب، إلخ' },
-      الاتجاه: { type: Type.STRING, description: 'الاتجاه مثل بحري، قبلي، شرقي، غربي، واجهة، أو غير محدد' },
-      'نوع التشطيب': { type: Type.STRING, description: 'نوع التشطيب مثل سوبر لوكس، الترا سوبر لوكس، نصف تشطيب، طوب أحمر، أو غير محدد' },
-      'عداد مياه': { type: Type.STRING, description: 'فقط: نعم أو لا أو غير محدد (لا تخمن أبداً)' },
-      'عداد كهرباء': { type: Type.STRING, description: 'فقط: نعم أو لا أو غير محدد (لا تخمن أبداً)' },
-      'عداد غاز': { type: Type.STRING, description: 'فقط: نعم أو لا أو غير محدد (لا تخمن أبداً)' },
-      اسانسير: { type: Type.STRING, description: 'فقط: نعم أو لا أو غير محدد (لا تخمن أبداً)' },
-      جراج: { type: Type.STRING, description: 'فقط: نعم أو لا أو غير محدد (لا تخمن أبداً)' },
-      الدور: { type: Type.STRING, description: 'الدور مثل ارضي بجاردن، الأول، الثاني، الأخير، أو غير محدد' },
-      'عدد الغرف': { type: Type.STRING, description: 'عدد الغرف أو غير محدد' },
-      'عدد الحمامات': { type: Type.STRING, description: 'عدد الحمامات أو غير محدد' },
-      المساحة: { type: Type.STRING, description: 'المساحة بالمتر المربع مثل 165 م² أو غير محدد' },
-      'السعر النهائي': { type: Type.STRING, description: 'السعر النهائي بالعملة مثل 3,800,000 ج.م أو غير محدد' },
-      'توكيل بيع': { type: Type.STRING, description: 'هل يوجد توكيل بيع؟ فقط: نعم أو لا أو غير محدد' },
-      'اسم المالك': { type: Type.STRING, description: 'اسم المالك أو المعلن كما ورد، أو غير محدد' },
-      'رقم التواصل': { type: Type.STRING, description: 'رقم الهاتف أو الواتساب إن وجد حرفياً في النص، وإلا غير محدد' },
-      ملحوظات: { type: Type.STRING, description: 'ملخص التفاصيل الإضافية المهمة (شاملة مساحة الجاردن إذا كانت الوحدة ارضي بجاردن، وطريقة السداد/الأقساط إن وجدت)' },
-      gardenArea: { type: Type.STRING, description: 'مساحة الجاردن إذا كانت الوحدة ارضي بجاردن، وإلا اتركها فارغة أو غير محدد' },
-      sellerType: { type: Type.STRING, description: 'من المالك أو ريسيل أو غير محدد' },
-      sourceCompany: { type: Type.STRING, description: 'اسم الموقع أو الشركة المصدر' },
-      sourceUrl: { type: Type.STRING, description: 'رابط الإعلان الأصلي' },
-      isBroker: { type: Type.BOOLEAN, description: 'true فقط إذا ظهر في النص أن المعلن وسيط أو سمسار أو شركة تسويق عقاري أو يطلب عمولة؛ false إذا كان من المالك أو لم يظهر ذلك' },
-      isDeveloper: { type: Type.BOOLEAN, description: 'true فقط إذا كانت الوحدة طرحاً أولياً أو بيعاً مباشراً من المطور العقاري / الشركة المطورة؛ false إذا كانت ريسيل أو من مالك فرد' },
-    },
-    required: [
-      'المنطقة',
-      'الاتجاه',
-      'نوع التشطيب',
-      'عداد مياه',
-      'عداد كهرباء',
-      'عداد غاز',
-      'اسانسير',
-      'جراج',
-      'الدور',
-      'عدد الغرف',
-      'عدد الحمامات',
-      'المساحة',
-      'السعر النهائي',
-      'توكيل بيع',
-      'اسم المالك',
-      'رقم التواصل',
-      'ملحوظات',
-    ],
-  },
-};
 
-const EXTRACTION_SYSTEM_INSTRUCTION = `أنت محلل بيانات عقارية متخصص في مدينة الشروق (مصر) — وحدات الريسيل ومن المالك مباشرة.
-مهمتك استخراج بيانات الوحدات بدقة تامة من النصوص والمصادر المرفقة فقط دون أي تخمين أو تأليف، مع فحص هوية المعلن للتأكد أنه ليس وسيطاً/سمساراً وليس مطوراً عقارياً.
-
-القواعد الصارمة:
-1. أي حقل نعم/لا (عداد مياه، عداد كهرباء، عداد غاز، اسانسير، جراج، توكيل بيع) إذا لم يُذكر صراحة في النص يجب أن يُكتب حرفياً: "غير محدد" ولا تخمّنه أبداً.
-2. لا تخترع أرقام هواتف أو أسماء ملاك غير موجودة في النص؛ إذا لم تُذكر اكتب "غير محدد".
-3. إذا كانت الوحدة في الدور الأرضي ولها حديقة/جاردن اكتب الدور "ارضي بجاردن"، واذكر مساحة الجاردن في حقل ملحوظات وحقل gardenArea (وإذا لم تُذكر مساحة الجاردن اكتب "مساحة الجاردن: غير محددة" في ملحوظات).
-4. لا تضف أي معلومات سيلز أو عمولة.
-5. استخرج فقط الوحدات الموجودة فعلياً في المحتوى المقدم.
-6. حدد بدقة حقلي isBroker (وسيط/شركة تسويق) و isDeveloper (طرح مباشر من المطور/الشركة المطورة) بناءً على نص الإعلان فقط.`;
-
-function isQuotaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err ?? '');
-  return (
-    msg.includes('429') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.toLowerCase().includes('quota') ||
-    msg.toLowerCase().includes('rate limit')
-  );
-}
-
-async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
-  let lastError: unknown;
-  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-    try {
-      return await fn();
-    } catch (err) {
-      lastError = err;
-      const msg = err instanceof Error ? err.message : String(err ?? '');
-      const isTransient = isQuotaError(err) || msg.includes('503') || msg.includes('UNAVAILABLE');
-      if (!isTransient || attempt === maxAttempts) {
-        break;
-      }
-      await new Promise((resolve) => setTimeout(resolve, attempt * 2000));
-    }
-  }
-
-  if (isQuotaError(lastError)) {
-    const quotaErr = new Error(
-      'تم تجاوز حد الاستخدام المتاح (Quota / Rate Limit 429) لمفتاح Gemini API الحالي. يمكنك الانتظار دقيقة والمحاولة مجدداً، أو التحقق من الحصة والترقية إلى مفتاح مدفوع من لوحة Settings > Secrets أو عبر https://ai.dev/rate-limit.'
-    );
-    (quotaErr as Error & { statusCode?: number }).statusCode = 429;
-    throw quotaErr;
-  }
-
-  throw lastError;
-}
-
-async function extractListingsFromTextPayload(
-  ai: GoogleGenAI,
-  payloadText: string,
-  defaults: { company: string; url: string }
-): Promise<PropertyListing[]> {
-  const response = await callGeminiWithRetry(() =>
-    ai.models.generateContent({
-      model: 'gemini-3.1-flash-lite',
-      contents: `استخرج جميع الوحدات العقارية الواردة في المحتوى التالي وحولها إلى JSON مطابق للمخطط المطلوب.
-المصدر الافتراضي: ${defaults.company} | الرابط: ${defaults.url}
-إذا وردت عدة مصادر أو روابط داخل المحتوى، استخدم اسم الشركة والرابط الخاص بكل وحدة في sourceCompany و sourceUrl.
-
-المحتوى:
-${payloadText}`,
-      config: {
-        systemInstruction: EXTRACTION_SYSTEM_INSTRUCTION,
-        responseMimeType: 'application/json',
-        responseSchema: EXTRACTION_SCHEMA,
-      },
-    })
-  );
-
-  const rawText = (response.text ?? '[]').trim();
-  let parsed: RawExtractedListing[] = [];
-  try {
-    const json = JSON.parse(rawText);
-    parsed = Array.isArray(json) ? json : [json];
-  } catch {
-    return [];
-  }
-
-  return parsed.map((item) => normalizeListingRecord(item, defaults));
-}
 
 function looksLikeHtmlInput(input: string): boolean {
   return /<(?:!doctype|html|head|body|article|section|main|div|script)\b/i.test(input);
@@ -864,16 +715,24 @@ function parseSingleTextBlock(
   );
 
   const areaDistricts = [
-    'الحي الأول', 'الحى الاول', 'الحي الثاني', 'الحى الثانى', 'الحي الثالث', 'الحى الثالث',
-    'الحي الرابع', 'الحى الرابع', 'الحي الخامس', 'الحى الخامس', 'الحي السادس', 'الحى السادس',
-    'الحي السابع', 'الحى السابع', 'الحي الثامن', 'الحى الثامن', 'الحي التاسع', 'الحى التاسع',
+    'الحي الأول', 'الحى الاول', 'حي اول شرق', 'الحي الأول شرق', 'المنطقة الأولى', 'المنطقه الاولى',
+    'الحي الثاني', 'الحى الثانى', 'المنطقة الثانية', 'المنطقه الثانيه',
+    'الحي الثالث', 'الحى الثالث', 'المنطقة الثالثة', 'المنطقه الثالثه',
+    'الحي الرابع', 'الحى الرابع', 'المنطقة الرابعة', 'المنطقه الرابعه',
+    'الحي الخامس', 'الحى الخامس', 'المنطقة الخامسة', 'المنطقه الخامسه',
+    'الحي السادس', 'الحى السادس', 'المنطقة السادسة', 'المنطقه السادسه',
+    'الحي السابع', 'الحى السابع', 'المنطقة السابعة', 'المنطقه السابعه',
+    'الحي الثامن', 'الحى الثامن', 'المنطقة الثامنة', 'المنطقه الثامنه',
+    'الحي التاسع', 'الحى التاسع', 'المنطقة التاسعة', 'المنطقه التاسعه',
     'إسكان الشباب', 'اسكان الشباب', 'دار مصر', 'سكن مصر', 'جنة الشروق', 'جنة',
     'البروج', 'Al Burouj', 'سوديك إيست', 'سوديك ايست', 'SODIC East',
     'الباتيو 5 إيست', 'الباتيو 5 ايست', 'باتيو 5', 'الباتيو كازا', 'الباتيو برايم', 'الباتيو',
+    'ديفينا جاردنز', 'Divina Gardens', 'معادي فيو', 'Maadi View', 'الشروق سبرينجز', 'Shorouk Springs',
     'وصال', 'Wesal', 'مايان الشروق', 'كليوباترا بالاس', 'جرين فالي', 'سراي',
-    'الشروق 2000', 'حي النادي', 'حي النخيل', 'بانوراما الشروق', 'جولف سيتي',
+    'الشروق 2000', 'حي النادي', 'حى النادى', 'حي النخيل', 'حى النخيل', 'حي الريحان', 'حى الريحان',
+    'الحي العائلي', 'الحى العائلى', 'بانوراما الشروق', 'جولف سيتي', 'كمبوند ميريدا', 'ميريدا',
     'لايف بارك', 'الأمن القومي', 'المنتزه', 'المستثمر الصغير', 'هليوبوليس الجديدة',
-    'المستقبل', 'المركز الطبي', 'مدينة الشروق',
+    'توسعات الشروق', 'المستقبل', 'المركز الطبي', 'مدينة الشروق',
   ];
   let district = 'الشروق';
   for (const d of areaDistricts) {
@@ -882,6 +741,12 @@ function parseSingleTextBlock(
       break;
     }
   }
+  const mojMatch = normalized.match(/المجاور[ةه]\s+(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|\d+)/);
+  if (mojMatch && !district.includes('المجاور')) {
+    district = district === 'الشروق' || district === 'مدينة الشروق'
+      ? `${mojMatch[0]} - الشروق`
+      : `${district} (${mojMatch[0]})`;
+  }
   if (district === 'الشروق' && /el[\s-]*shorouk|shorouk/i.test(normalized)) {
     district = 'مدينة الشروق';
   }
@@ -889,7 +754,7 @@ function parseSingleTextBlock(
   if (
     district === 'الشروق' &&
     districtExplicit?.[1] &&
-    /شروق|حي|حى|كمبوند|دار مصر|سكن مصر/i.test(districtExplicit[1])
+    /شروق|حي|حى|كمبوند|دار مصر|سكن مصر|مجاورة/i.test(districtExplicit[1])
   ) {
     district = districtExplicit[1].trim();
   }
@@ -900,7 +765,7 @@ function parseSingleTextBlock(
   const direction = dirMatch ? dirMatch[0] : 'غير محدد';
 
   const finishMatch = normalized.match(
-    /(?:الترا سوبر لوكس|ألترا سوبر لوكس|سوبر لوكس|لوكس|نصف تشطيب|نص تشطيب|بدون تشطيب|طوب أحمر|طوب احمر|على المحارة|محارة|Core\s*&\s*Shell|تشطيب كامل|تشطيب شركة|تشطيب مودرن|متشطب(?:ة)?|Finished|Semi[-\s]?Finished)/i
+    /(?:الترا سوبر لوكس|ألترا سوبر لوكس|سوبر لوكس|لوكس|نصف تشطيب|نص تشطيب|بدون تشطيب|طوب أحمر|طوب احمر|على المحارة|محارة|Core\s*&\s*Shell|تشطيب كامل|تشطيب شركة|تشطيب مودرن|متشطب(?:ة|ه)?|Finished|Semi[-\s]?Finished)/i
   );
   const finishing = finishMatch ? finishMatch[0] : 'غير محدد';
 
@@ -944,42 +809,81 @@ function parseSingleTextBlock(
     gardenArea = `${gardenMatch[1]} م²`;
   }
   if (
-    /ارضي\s*بجاردن|أرضي\s*بجاردن|ارضى\s*بجاردن|أرضى\s*بجاردن|ارضي\s*بحديقة|أرضي\s*بحديقة|ارضي[^\n.]{0,30}(?:\+\s*)?(?:جاردن|حديقة|حديقه)/i.test(
-      normalized
-    )
+    /(?:ارضي|أرضي|ارضى|أرضى)\s*(?:بجاردن|بحديقة|بحديقه|مع\s*حديقة)/i.test(normalized) ||
+    /(?:ارضي|أرضي|ارضى|أرضى)[^\n.]{0,30}(?:\+\s*)?(?:جاردن|حديقة|حديقه)/i.test(normalized)
   ) {
     floor = 'ارضي بجاردن';
   } else {
-    const floorMatch = normalized.match(
-      /(?:الدور|دور)\s*[:\-]?\s*(الأرضي|الارضي|الأول|الاول|الثاني|التاني|الثالث|التالت|الرابع|الخامس|السادس|الأخير|الاخير|\d+)/
-    );
+    const floorMatch =
+      normalized.match(
+        /(?:الدور|دور|الطابق|طابق)\s*[:\-]?\s*((?:ال)?(?:أرضي|ارضي|أرضى|ارضى|أول|اول|ثاني|تاني|ثالث|تالت|رابع|خامس|سادس|سابع|ثامن|تاسع|أخير|اخير|متكرر)(?:\s+(?:علوي|علوى))?|\d+)/
+      ) ||
+      normalized.match(
+        /\b((?:أول|الأول|ثاني|الثاني|ثالث|الثالث|رابع|الرابع|خامس|الخامس|سادس|السادس)\s+(?:علوي|علوى))\b/
+      ) ||
+      normalized.match(/\b(\d{1,2}(?:st|nd|rd|th)\s+floor|floor\s+\d{1,2})\b/i);
     if (floorMatch?.[1]) {
       floor = floorMatch[1].trim();
     }
   }
 
-  const roomsMatch =
-    normalized.match(/(\d+)\s*(?:غرف(?:ة|ه)?|نوم|bed(?:room)?s?)/i) ||
+  let rooms = 'غير محدد';
+  const roomsNumMatch =
+    normalized.match(/(\d+)\s*(?:غرف(?:ة|ه)?(?:\s*نوم)?|نوم|bed(?:room)?s?|br\b)/i) ||
     normalized.match(/(?:غرف|عدد الغرف)\s*[:\-]?\s*(\d+)/);
-  const bathsMatch =
+  if (roomsNumMatch?.[1]) {
+    rooms = roomsNumMatch[1];
+  } else if (/غرفتين|غرفتان/.test(normalized)) {
+    rooms = '2';
+  } else if (/ثلاث\s*غرف|3\s*غرف/.test(normalized)) {
+    rooms = '3';
+  } else if (/(?:أربع|اربع)\s*غرف/.test(normalized)) {
+    rooms = '4';
+  } else if (/خمس\s*غرف/.test(normalized)) {
+    rooms = '5';
+  } else if (/غرفة\s*واحدة|غرفه\s*واحده|استوديو|ستوديو|\bstudio\b/i.test(normalized)) {
+    rooms = '1';
+  }
+
+  let baths = 'غير محدد';
+  const bathsNumMatch =
     normalized.match(/(\d+)\s*(?:حمام(?:ات)?|باثروم|bath(?:room)?s?)/i) ||
     normalized.match(/(?:حمامات|عدد الحمامات)\s*[:\-]?\s*(\d+)/);
+  if (bathsNumMatch?.[1]) {
+    baths = bathsNumMatch[1];
+  } else if (/حمامين|حمامان/.test(normalized)) {
+    baths = '2';
+  } else if (/ثلاث\s*حمامات/.test(normalized)) {
+    baths = '3';
+  } else if (/(?:أربع|اربع)\s*حمامات/.test(normalized)) {
+    baths = '4';
+  } else if (/(?:–|-|·|,|،|\s)حمام(?:\s*(?:–|-|·|,|،|ومطبخ|مطبخ|$))/.test(normalized)) {
+    baths = '1';
+  }
+
   const areaMatch =
     normalized.match(/(?:مساحة|المساحة|بمساحة)\s*[:\-]?\s*(\d{2,4})\s*(?:متر|م2|م²|م|sqm|m²)?/i) ||
-    normalized.match(/(\d{2,4})\s*(?:متر|م2|م²|sqm|sq\.?\s*m)/i) ||
-    normalized.match(/(?:^|[\s،.(+])(\d{2,4})\s*م(?=$|[\s،.,)+])/);
+    normalized.match(/(\d{2,4})\s*(?:متر(?:\s*مربع)?|م2|م²|sqm|sq\.?\s*m|m2|m²)/i) ||
+    normalized.match(/(?:^|[^\d.])(\d{2,4})\s*م(?=$|[\s،.,)+–\-/])/);
 
   let price = 'غير محدد';
-  const millionMatch = normalized.match(/(\d+(?:[.,]\d+)?)\s*مليون/);
+  const millionMatch =
+    normalized.match(/(\d+(?:[.,]\d+)?)\s*(?:مليون|million|\bM\b)/i) ||
+    normalized.match(/EGP\s*(\d+(?:[.,]\d+)?)\s*M\b/i);
+  const priceWithoutDownOrPpm = normalized
+    .replace(/(?:سعر\s*المتر|بمقدم|مقدم)\s*[:\-]?\s*[\d,]{4,10}/gi, ' ');
   const numericPriceMatch =
-    normalized.match(/(?:السعر|مطلوب|سعر نهائي|بـ)\s*[:\-]?\s*([\d,]{5,12})\s*(?:جنيه|ج\.م|جم|ج|EGP)?/i) ||
-    normalized.match(/(?:^|[.\s؛;·])([\d]{1,3}(?:,\d{3}){2})(?=\s*(?:[.;·]|$))/m) ||
-    normalized.match(/([\d,]{6,12})\s*(?:ج\.م|جنيه|EGP)/i) ||
-    normalized.match(/EGP\s*([\d,]{6,12})/i);
+    priceWithoutDownOrPpm.match(/(?:السعر|مطلوب|سعر نهائي|بـ)\s*[:\-]?\s*([\d,]{6,12})\s*(?:جنيه|ج\.م|جم|ج|EGP|LE)?/i) ||
+    priceWithoutDownOrPpm.match(/(?:^|[.\s؛;·])([\d]{1,3}(?:,\d{3}){2})(?=\s*(?:[.;·]|$))/m) ||
+    priceWithoutDownOrPpm.match(/([\d,]{6,12})\s*(?:ج\.م|جنيه|EGP|LE)/i) ||
+    priceWithoutDownOrPpm.match(/EGP\s*([\d,]{6,12})/i);
   if (millionMatch?.[1]) {
     price = `${millionMatch[1]} مليون ج.م`;
   } else if (numericPriceMatch?.[1]) {
-    price = `${numericPriceMatch[1]} ج.م`;
+    const val = Number(numericPriceMatch[1].replace(/,/g, ''));
+    if (Number.isFinite(val) && val >= 150_000) {
+      price = `${numericPriceMatch[1]} ج.م`;
+    }
   }
 
   const phoneMatch = normalized.match(/(?:\+?2)?(01[0125]\d{8})/);
@@ -1019,6 +923,8 @@ function parseSingleTextBlock(
 
   const snippet = normalized
     .replace(/^(?:\d{1,2}\s+(?:hours?|days?|months?)\s+ago|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|قبل\s+[^\n.]{2,25})\s*\.\.\.\s*/i, '')
+    .replace(/\s*[-–|]\s*(?:دوبيزل|Dubizzle(?:\s*Egypt)?|عقارماب|Aqarmap|بيوت\s*مصر|Bayut|Nawy|ناوي)\s*/gi, ' ')
+    .replace(/عقارماب\s+أظهر\s+\d+\s+صور[ةه]\.\s*\d+\.?/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 180);
@@ -1034,8 +940,8 @@ function parseSingleTextBlock(
       اسانسير: elevator,
       جراج: garage,
       الدور: floor,
-      'عدد الغرف': roomsMatch?.[1] || 'غير محدد',
-      'عدد الحمامات': bathsMatch?.[1] || 'غير محدد',
+      'عدد الغرف': rooms,
+      'عدد الحمامات': baths,
       المساحة: areaMatch?.[1] ? `${areaMatch[1]} م²` : 'غير محدد',
       'السعر النهائي': price,
       'توكيل بيع': proxy,
@@ -1747,6 +1653,286 @@ function filterExtractedListings(
   return { accepted, excludedBrokers, excludedDevelopers, rejectedReasons };
 }
 
+interface OpenSooqOfferNode {
+  item?: {
+    price?: number | string;
+    priceCurrency?: string;
+    itemOffered?: {
+      name?: string;
+      url?: string;
+      address?: {
+        addressLocality?: string;
+        addressRegion?: string;
+      };
+    };
+  };
+}
+
+async function scrapeOpenSooqDirect(
+  req: ScrapeSearchRequest,
+  onProgress?: (progress: ScrapeProgressEvent) => void
+): Promise<{
+  listings: PropertyListing[];
+  reports: ScrapeAttemptReport[];
+  sources: Array<{ title: string; url: string }>;
+  directOk: boolean;
+}> {
+  const startPage = Math.min(Math.max(Math.floor(Number(req.startPage) || 1), 1), 100);
+  const maxPages = Math.min(Math.max(Math.floor(Number(req.maxPages) || 1), 1), 100);
+  const maxResults =
+    req.maxPages && req.maxPages > 1
+      ? maxPages * 30
+      : Math.min(Math.max(Number(req.maxResults) || 30, 1), 3000);
+
+  const excludeDevelopers = req.excludeDevelopers !== false;
+  const excludeBrokers = req.excludeBrokers !== false;
+
+  const isApartmentFlow =
+    req.unitType === 'شقة' ||
+    req.unitType === 'ارضي بجاردن' ||
+    req.unitType === 'دوبلكس' ||
+    req.unitType === 'رووف';
+  const categorySlug = isApartmentFlow ? 'شقق-للبيع' : 'عقارات-للبيع';
+  const basePath = `https://eg.opensooq.com/ar/${encodeURIComponent('القاهرة')}/${encodeURIComponent(
+    'مدينة-الشروق'
+  )}/${encodeURIComponent('عقارات')}/${encodeURIComponent(categorySlug)}`;
+
+  const buildUrl = (pageNum: number) => (pageNum <= 1 ? basePath : `${basePath}?page=${pageNum}`);
+
+  const fetchOpenSooqPage = async (
+    pageNum: number
+  ): Promise<{ ok: boolean; items: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }> }> => {
+    const pageUrl = buildUrl(pageNum);
+    const fetched = await fetchSafePageContent(pageUrl);
+    if (!fetched.ok || !fetched.html) {
+      return { ok: false, items: [] };
+    }
+
+    const $ = cheerio.load(fetched.html);
+    const ldMap = new Map<string, { name: string; price?: number }>();
+    const ldRaw = $('#serp-json-ld-0').html();
+    if (ldRaw) {
+      try {
+        const parsed = JSON.parse(ldRaw) as { '@graph'?: Array<{ '@type'?: unknown; itemListElement?: OpenSooqOfferNode[] }> };
+        const realList = (parsed['@graph'] || []).find((g) => {
+          const t = g['@type'];
+          return (t === 'ItemList' || (Array.isArray(t) && t.includes('ItemList'))) && (g.itemListElement?.length || 0) > 5;
+        });
+        for (const el of realList?.itemListElement || []) {
+          const itemUrl = el.item?.itemOffered?.url?.trim();
+          const name = el.item?.itemOffered?.name?.trim() || '';
+          const priceNum = Number(el.item?.price);
+          if (itemUrl) {
+            ldMap.set(itemUrl, {
+              name,
+              price: Number.isFinite(priceNum) && priceNum > 0 ? priceNum : undefined,
+            });
+          }
+        }
+      } catch {
+        // Ignore malformed JSON-LD and rely on HTML cards
+      }
+    }
+
+    const items: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }> = [];
+    const seenOnPage = new Set<string>();
+
+    $('a[href*="/search/"]').each((_, el) => {
+      const href = ($(el).attr('href') || '').trim();
+      if (!/\/search\/\d+/.test(href)) return;
+      const fullUrl = href.startsWith('http') ? href : `https://eg.opensooq.com${href.split('?')[0]}`;
+      if (seenOnPage.has(fullUrl)) return;
+      seenOnPage.add(fullUrl);
+
+      // Insert spaces between inline badge/price elements so photo counts don't concatenate onto prices
+      const clonedCard = $(el).clone();
+      clonedCard.find('div, span, p, li').after(' ');
+      const rawCardText = clonedCard.text().replace(/\s+/g, ' ').trim();
+      const cardText = rawCardText.replace(
+        /^(?:أمس|اليوم|منذ\s+\S+|\d{1,2}-\d{1,2}-\d{4})\s+\d{1,2}\s+(?=\d[\d,]*\s*جنيه)/,
+        ''
+      );
+      if (cardText.length < 15) return;
+
+      const ldInfo = ldMap.get(fullUrl);
+      const title = ldInfo?.name || cardText.slice(0, 120);
+      // Skip "مطلوب" (wanted/buyer request) ads
+      if (/^(?:مطلوب|مطلوب\s+للايجار|مطلوب\s+شراء)\b/i.test(title.trim())) return;
+
+      items.push({
+        url: fullUrl,
+        title,
+        rawText: `${title}\n${cardText}`,
+        price: ldInfo?.price,
+        verified: cardText.includes('مستخدم موثق'),
+      });
+    });
+
+    return { ok: true, items };
+  };
+
+  const firstRes = await fetchOpenSooqPage(startPage);
+  if (!firstRes.ok) {
+    return { listings: [], reports: [], sources: [], directOk: false };
+  }
+
+  const lastPage = Math.min(startPage + maxPages - 1, 100);
+  const totalPagesToFetch = Math.max(lastPage - startPage + 1, 1);
+
+  const seenUrls = new Set<string>();
+  const rawCards: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }> = [];
+  const pushCards = (batch: typeof rawCards) => {
+    let addedHere = 0;
+    for (const c of batch) {
+      if (seenUrls.has(c.url)) continue;
+      seenUrls.add(c.url);
+      rawCards.push(c);
+      addedHere += 1;
+    }
+    return addedHere;
+  };
+
+  pushCards(firstRes.items);
+  onProgress?.({
+    currentPage: 1,
+    totalPages: totalPagesToFetch,
+    extractedCount: rawCards.length,
+  });
+
+  const remainingPages: number[] = [];
+  for (let p = startPage + 1; p <= lastPage; p += 1) {
+    remainingPages.push(p);
+  }
+
+  const CONCURRENCY = 3;
+  for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
+    if (rawCards.length >= maxResults) break;
+    const chunk = remainingPages.slice(i, i + CONCURRENCY);
+    const batchResults = await Promise.all(chunk.map((p) => fetchOpenSooqPage(p)));
+    let addedBatch = 0;
+    for (const res of batchResults) {
+      addedBatch += pushCards(res.items);
+    }
+    const pagesDone = Math.min(1 + i + chunk.length, totalPagesToFetch);
+    onProgress?.({
+      currentPage: pagesDone,
+      totalPages: totalPagesToFetch,
+      extractedCount: rawCards.length,
+    });
+    if (addedBatch === 0) break;
+  }
+
+  const districtTokens =
+    req.district && req.district !== 'الكل'
+      ? req.district.replace(/كمبوند|مدينة الشروق|الشروق/g, '').trim().split(/\s+/).filter(Boolean)
+      : [];
+  const customKw = req.customQuery?.trim().toLowerCase() || '';
+
+  const candidateListings: PropertyListing[] = [];
+  const sources: Array<{ title: string; url: string }> = [];
+
+  for (const card of rawCards) {
+    const hay = `${card.title} ${card.rawText}`.toLowerCase();
+    if (districtTokens.length > 0 && !districtTokens.some((tok) => hay.includes(tok.toLowerCase()))) {
+      continue;
+    }
+    if (customKw && !hay.includes(customKw)) {
+      continue;
+    }
+    if (req.unitType === 'ارضي بجاردن' && !/جاردن|حديقة|الأرضي|ارضي/.test(hay)) continue;
+    if (req.unitType === 'دوبلكس' && !/دوبلكس/.test(hay)) continue;
+    if (req.unitType === 'رووف' && !/رووف|روف/.test(hay)) continue;
+    if (req.unitType === 'تاون هاوس' && !/تاون|townhouse/.test(hay)) continue;
+    if (req.unitType === 'توين هاوس' && !/توين|twin/.test(hay)) continue;
+    if (req.unitType === 'فيلا / تاون هاوس' && !/فيلا|تاون|توين|villa/.test(hay)) continue;
+    if (req.unitType === 'تجاري / إداري' && !/محل|تجاري|إداري|عيادة|مكتب/.test(hay)) continue;
+    if (
+      req.unitType !== 'الكل' &&
+      req.unitType !== 'تجاري / إداري' &&
+      /محلات للبيع/.test(card.rawText) &&
+      !/شقة|فيلا|دوبلكس/.test(card.title)
+    ) {
+      continue;
+    }
+
+    const parsed = parseSingleTextBlock(card.rawText, {
+      company: 'OpenSooq Egypt',
+      url: card.url,
+    });
+
+    if (card.price && card.price > 0) {
+      parsed['السعر النهائي'] = `${card.price.toLocaleString('en-US')} ج.م`;
+      const areaNum = parseFloat(parsed.المساحة.replace(/[^\d.]/g, ''));
+      if (Number.isFinite(areaNum) && areaNum >= 15) {
+        parsed.pricePerMeter = `${Math.round(card.price / areaNum).toLocaleString('en-US')} ج.م/م²`;
+      }
+    }
+
+    // Extract masked/full phone shown on OpenSooq card if parser missed it
+    if (parsed['رقم التواصل'] === 'غير محدد') {
+      const phoneMatch = card.rawText.match(/\b(01[0125]\d{6}(?:XX|\d{2}))\b/i);
+      if (phoneMatch) {
+        parsed['رقم التواصل'] = phoneMatch[1].toUpperCase();
+      }
+    }
+
+    const check = inspectBrokerAndDeveloper({
+      title: card.title,
+      description: card.rawText,
+      sellerName: parsed['اسم المالك'] === 'غير محدد' ? '' : parsed['اسم المالك'],
+      company: 'OpenSooq Egypt',
+    });
+
+    const sellerType =
+      parsed.sellerType !== 'غير محدد'
+        ? parsed.sellerType
+        : check.status === 'owner_verified'
+        ? 'من المالك'
+        : check.status === 'resale_verified'
+        ? 'ريسيل'
+        : 'غير محدد';
+
+    if (req.sellerFilter === 'owner' && check.isBroker) continue;
+    if (req.sellerFilter === 'resale' && check.isDeveloper) continue;
+
+    candidateListings.push({
+      ...parsed,
+      sellerType,
+      publisherStatus: check.status,
+      verificationReason: check.reason,
+      isVerifiedListing: card.verified || undefined,
+    });
+    sources.push({ title: card.title, url: card.url });
+  }
+
+  const filtered = filterExtractedListings(candidateListings, {
+    excludeBrokers,
+    excludeDevelopers,
+  });
+
+  const exclusionParts: string[] = [];
+  if (filtered.excludedDevelopers > 0) exclusionParts.push(`استبعاد ${filtered.excludedDevelopers} مطور`);
+  if (filtered.excludedBrokers > 0) exclusionParts.push(`استبعاد ${filtered.excludedBrokers} وسيط/شركة`);
+  const exclusionNote = exclusionParts.length > 0 ? ` (${exclusionParts.join(' · ')})` : '';
+
+  return {
+    listings: filtered.accepted.slice(0, maxResults),
+    sources: sources.slice(0, 15),
+    directOk: true,
+    reports: [
+      {
+        url: buildUrl(startPage),
+        company: 'OpenSooq Egypt',
+        status: filtered.accepted.length > 0 ? 'extracted' : 'blocked_or_partial',
+        message:
+          filtered.accepted.length > 0
+            ? `تم سحب ${filtered.accepted.length} وحدة مباشرة من السوق المفتوح بدون Gemini API${exclusionNote}`
+            : `تم فحص ${candidateListings.length} إعلان في السوق المفتوح ولم يتبقَ وحدات بعد التصفية${exclusionNote}`,
+      },
+    ],
+  };
+}
+
 const STARTPAGE_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 let startpageSessionCache: { cookie: string; acquiredAt: number } | null = null;
@@ -1757,7 +1943,7 @@ function solveAnubisWithWorkers(
   difficulty: number
 ): Promise<{ nonce: number; hash: string }> {
   return new Promise((resolve, reject) => {
-    const numWorkers = Math.min(os.cpus().length || 2, 4);
+    const numWorkers = Math.min(os.cpus().length || 2, 2);
     const workerCode = `
       import { parentPort, workerData } from 'node:worker_threads';
       import crypto from 'node:crypto';
@@ -1956,16 +2142,39 @@ interface StartpageHit {
   snippet: string;
 }
 
+let startpageGate: Promise<void> = Promise.resolve();
+let lastStartpageRequestAt = 0;
+
+async function waitForStartpageSlot(): Promise<void> {
+  const prev = startpageGate;
+  let release!: () => void;
+  startpageGate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await prev;
+  try {
+    const elapsed = Date.now() - lastStartpageRequestAt;
+    if (elapsed < 350) {
+      await new Promise((r) => setTimeout(r, 350 - elapsed));
+    }
+    lastStartpageRequestAt = Date.now();
+  } finally {
+    release();
+  }
+}
+
 async function fetchStartpageResultsPage(query: string, page: number): Promise<StartpageHit[]> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     if (attempt > 0) {
-      await new Promise((r) => setTimeout(r, attempt * 350));
+      await new Promise((r) => setTimeout(r, 900));
     }
 
-    const cookie = await getStartpageCookie(attempt > 0);
+    const cookie = await getStartpageCookie(false);
+    await waitForStartpageSlot();
+
     const searchUrl = `https://www.startpage.com/sp/search?query=${encodeURIComponent(query)}&page=${page}`;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 15000);
+    const timeout = setTimeout(() => controller.abort(), 12000);
     let response: Response;
     try {
       response = await fetch(searchUrl, {
@@ -1980,7 +2189,6 @@ async function fetchStartpageResultsPage(query: string, page: number): Promise<S
         },
       });
     } catch {
-      startpageSessionCache = null;
       continue;
     } finally {
       clearTimeout(timeout);
@@ -1989,12 +2197,20 @@ async function fetchStartpageResultsPage(query: string, page: number): Promise<S
     // Never follow redirects to localhost/127.0.0.1 tarpits; refresh session instead
     if (response.status >= 300 && response.status < 400) {
       startpageSessionCache = null;
+      await getStartpageCookie(true).catch(() => '');
+      continue;
+    }
+
+    if (response.status === 429) {
+      // Rate-limited by Startpage: wait briefly without discarding the valid Anubis cookie
+      await new Promise((r) => setTimeout(r, 1500));
       continue;
     }
 
     const html = await response.text();
-    if (html.includes('id="anubis_challenge"') || response.status === 403 || response.status === 429) {
+    if (html.includes('id="anubis_challenge"') || response.status === 403) {
       startpageSessionCache = null;
+      await getStartpageCookie(true).catch(() => '');
       continue;
     }
 
@@ -2084,7 +2300,7 @@ function isRelevantShoroukSaleHit(
 
   // Reject homonyms of "الشروق" in other cities (Nasr City, Ismailia, etc.) while accepting El Shorouk compounds incl. SODIC East / Al Burouj
   const hasExplicitElShoroukCity =
-    /(?:مدينة\s+الشروق|بمدينة\s+الشروق|بمدينه\s+الشروق|el[\s-]*shorouk|shorouk\s+city|البروج|al[\s-]*burouj|الباتيو\s*5|الباتيو\s*كازا|الباتيو\s*برايم|patio\s*5|وصال|wesal|الشروق\s*2000|دار\s+مصر\s+الشروق|سكن\s+مصر\s+الشروق|جنة\s+الشروق|سوديك\s+إيست|سوديك\s+ايست|sodic\s+east|المستثمر\s+الصغير|اسكان\s+الشباب\s+الشروق|إسكان\s+الشباب\s+الشروق|جرين\s+فالي|مايان\s+الشروق|كليوباترا\s+بالاس|الجار\s+الشروق)/i.test(
+    /(?:مدينة\s+الشروق|بمدينة\s+الشروق|بمدينه\s+الشروق|el[\s-]*shorouk|shorouk\s+city|البروج|al[\s-]*burouj|الباتيو\s*5|الباتيو\s*كازا|الباتيو\s*برايم|patio\s*5|ديفينا\s*جاردنز|divina\s*gardens|معادي\s*فيو|maadi\s*view|الشروق\s*سبرينجز|shorouk\s*springs|وصال|wesal|الشروق\s*2000|دار\s+مصر\s+الشروق|سكن\s+مصر\s+الشروق|جنة\s+الشروق|سوديك\s+إيست|سوديك\s+ايست|sodic\s+east|المستثمر\s+الصغير|اسكان\s+الشباب\s+الشروق|إسكان\s+الشباب\s+الشروق|جرين\s+فالي|مايان\s+الشروق|كليوباترا\s+بالاس|الجار\s+الشروق)/i.test(
       `${hit.title}\n${decodedUrl}\n${hit.snippet}`
     );
 
@@ -2095,6 +2311,26 @@ function isRelevantShoroukSaleHit(
     )
   ) {
     return false;
+  }
+
+  // For Mourjan, only accept Egypt ads (eg.mourjan.com or /eg/ path) and reject Gulf country portals (/bh/, /sa/, /ae/, /kw/, /qa/, /om/, /jo/, /lb/)
+  if (expectedDomain === 'mourjan.com') {
+    const isEgyptHost = host === 'eg.mourjan.com' || pathname.startsWith('/eg/');
+    const isOtherCountry = /^\/(?:bh|sa|ae|kw|qa|om|jo|lb|ye|sy|iq|dz|ma|tn|sd)\b/.test(pathname);
+    if (isOtherCountry || (!isEgyptHost && !/(?:القاهرة|الشروق|مصر|01[0125]\d{8})/i.test(`${hit.title}\n${hit.snippet}`))) {
+      return false;
+    }
+  }
+
+  // For Facebook, ensure the result looks like an actual listing post/marketplace item with unit specs/price/contact rather than a bare group homepage
+  if (expectedDomain === 'facebook.com') {
+    const isSpecificPostUrl = /(?:\/posts\/|\/permalink\/|\/marketplace\/item\/|story\.php|pfbid)/i.test(pathname + hit.url);
+    const hasUnitSpecs = /(?:متر|م²|\d+\s*م\b|مليون|جنيه|ج\.م|01[0125]\d{8}|الدور|تشطيب|غرف)/i.test(
+      `${hit.title}\n${hit.snippet}`
+    );
+    if (!hasUnitSpecs || (!isSpecificPostUrl && !/(?:\d{2,4}\s*(?:متر|م²|م\b)|01[0125]\d{8}|\d+\s*(?:مليون|ألف|الف))/.test(`${hit.title}\n${hit.snippet}`))) {
+      return false;
+    }
   }
 
   if (titleLower.includes('وظيفة') || titleLower.includes('سيارة')) {
@@ -2186,6 +2422,38 @@ function buildStartpagePortalQueries(
       return [
         `site:bayut.eg ("البروج" OR "سوديك إيست" OR "سوديك ايست") الشروق للبيع${extra}`,
         `site:bayut.eg ${district} ${unitClause} للبيع${extra}`,
+      ];
+    }
+    case 'opensooq': {
+      const sellerMod =
+        req.sellerFilter === 'owner'
+          ? '("من المالك" OR "بدون وسيط")'
+          : req.sellerFilter === 'resale'
+          ? '(ريسيل OR للبيع)'
+          : 'للبيع';
+      return [
+        `site:eg.opensooq.com ${district} ${unitClause} ${sellerMod}${extra}`,
+        `site:eg.opensooq.com "الشروق" (شقة OR فيلا OR دوبلكس OR أرض) للبيع${extra}`,
+      ];
+    }
+    case 'mourjan': {
+      const sellerMod =
+        req.sellerFilter === 'owner' ? '("من المالك" OR "بدون وسيط")' : 'للبيع';
+      return [
+        `site:eg.mourjan.com ${district} ${unitClause} ${sellerMod}${extra}`,
+        `site:mourjan.com/eg/ "الشروق" (شقة OR فيلا OR دوبلكس OR ارض) للبيع${extra}`,
+      ];
+    }
+    case 'facebook': {
+      const sellerMod =
+        req.sellerFilter === 'owner'
+          ? '("من المالك" OR "بدون وسيط")'
+          : req.sellerFilter === 'resale'
+          ? '(ريسيل OR لقطة OR للبيع)'
+          : '(للبيع OR ريسيل OR "من المالك")';
+      return [
+        `site:facebook.com/groups/ "posts" ${district} ${unitClause} ${sellerMod}${extra}`,
+        `site:facebook.com/marketplace/item/ ${district} ${unitClause} للبيع${extra}`,
       ];
     }
   }
@@ -2322,6 +2590,9 @@ async function scrapePortalViaStartpage(params: {
     aqarmap: 'https://aqarmap.com.eg/ar/for-sale/apartment/cairo/el-shorouk-city/',
     bayut: 'https://www.bayut.eg/ar/cairo/al-shorouk-city/properties-for-sale/',
     nawy: 'https://www.nawy.com/search?category=resale',
+    opensooq: 'https://eg.opensooq.com/ar/cairo/real-estate-for-sale',
+    mourjan: 'https://eg.mourjan.com/ar/cairo/real-estate-for-sale/',
+    facebook: 'https://www.facebook.com/marketplace/',
     olx: 'https://www.dubizzle.com.eg/en/properties/apartments-duplex-for-sale/al-shorouk-city/',
   };
 
@@ -2368,8 +2639,11 @@ export async function scrapeShouroukAcrossWebsites(
 
   const includePropertyFinder =
     req.websites.includes('all') || selectedSites.includes('propertyfinder');
+  const includeOpenSooq =
+    req.websites.includes('all') || selectedSites.includes('opensooq');
   const otherSites = selectedSites.filter(
-    (id): id is Exclude<TargetWebsiteId, 'all' | 'propertyfinder'> => id !== 'propertyfinder'
+    (id): id is Exclude<TargetWebsiteId, 'all' | 'propertyfinder'> =>
+      id !== 'propertyfinder' && id !== 'opensooq'
   );
 
   const reports: ScrapeAttemptReport[] = [];
@@ -2407,24 +2681,92 @@ export async function scrapeShouroukAcrossWebsites(
     }
   }
 
-  // 2. Live zero-Gemini extraction for Dubizzle, Aqarmap, Nawy, Bayut via Startpage PoW search bridge
+  // 1b. Direct zero-quota OpenSooq Egypt El Shorouk City scraper (1..100 pages, falls back to Startpage if blocked)
+  if (includeOpenSooq) {
+    try {
+      const osRes = await scrapeOpenSooqDirect(
+        { ...req, excludeBrokers, excludeDevelopers },
+        includePropertyFinder ? undefined : onProgress
+      );
+      if (osRes.directOk) {
+        if (osRes.listings.length > 0) portalBuckets.push(osRes.listings);
+        extractedListings.push(...osRes.listings);
+        reports.push(...osRes.reports);
+        for (const s of osRes.sources) {
+          if (!seenSourceUrls.has(s.url)) {
+            seenSourceUrls.add(s.url);
+            groundedSources.push(s);
+          }
+        }
+      } else {
+        otherSites.push('opensooq');
+      }
+    } catch {
+      otherSites.push('opensooq');
+    }
+  }
+
+  // 2. Live zero-Gemini extraction for Dubizzle, Aqarmap, Nawy, Bayut, OpenSooq, Mourjan, Facebook via Startpage search bridge (bounded concurrency)
   if (otherSites.length > 0) {
     const portalNotices: string[] = [];
     const totalPortals = otherSites.length;
+    let completedPortals = 0;
 
-    for (let i = 0; i < totalPortals; i += 1) {
-      const siteId = otherSites[i];
+    // Warm up Startpage cookie once before running portal queries
+    await getStartpageCookie(false).catch(() => '');
 
-      try {
-        const res = await scrapePortalViaStartpage({
-          siteId,
-          req,
-          excludeBrokers,
-          excludeDevelopers,
-          maxPages,
-          startPage,
-        });
+    const portalResults: Array<{
+      siteId: Exclude<TargetWebsiteId, 'all' | 'propertyfinder'>;
+      res: Awaited<ReturnType<typeof scrapePortalViaStartpage>> | null;
+      error: Error | null;
+    }> = [];
 
+    // Run max 2 portals concurrently to prevent Startpage 429s and keep server responsive
+    for (let i = 0; i < otherSites.length; i += 2) {
+      const batch = otherSites.slice(i, i + 2);
+      const batchRes = await Promise.all(
+        batch.map(async (siteId) => {
+          try {
+            const res = await scrapePortalViaStartpage({
+              siteId,
+              req,
+              excludeBrokers,
+              excludeDevelopers,
+              maxPages,
+              startPage,
+            });
+            completedPortals += 1;
+            if (!includePropertyFinder) {
+              onProgress?.({
+                currentPage: completedPortals,
+                totalPages: totalPortals,
+                extractedCount: extractedListings.length + res.listings.length,
+              });
+            }
+            return { siteId, res, error: null as Error | null };
+          } catch (err) {
+            completedPortals += 1;
+            if (!includePropertyFinder) {
+              onProgress?.({
+                currentPage: completedPortals,
+                totalPages: totalPortals,
+                extractedCount: extractedListings.length,
+              });
+            }
+            return {
+              siteId,
+              res: null,
+              error: err instanceof Error ? err : new Error(String(err)),
+            };
+          }
+        })
+      );
+      portalResults.push(...batchRes);
+    }
+
+    for (const item of portalResults) {
+      if (item.res) {
+        const { res } = item;
         if (res.listings.length > 0) portalBuckets.push(res.listings);
         extractedListings.push(...res.listings);
         reports.push(res.report);
@@ -2434,29 +2776,19 @@ export async function scrapeShouroukAcrossWebsites(
             groundedSources.push(s);
           }
         }
-
-        if (!includePropertyFinder) {
-          onProgress?.({
-            currentPage: i + 1,
-            totalPages: totalPortals,
-            extractedCount: extractedListings.length,
-          });
-        }
-
         if (res.listings.length === 0 && res.inspectedCount > 0) {
           portalNotices.push(
-            `${WEBSITE_DOMAINS[siteId].company}: فُحصت ${res.inspectedCount} نتيجة واستُبعد ${res.excludedBrokers} وسيط و ${res.excludedDevelopers} مطور`
+            `${WEBSITE_DOMAINS[item.siteId].company}: فُحصت ${res.inspectedCount} نتيجة واستُبعد ${res.excludedBrokers} وسيط و ${res.excludedDevelopers} مطور`
           );
         }
-      } catch (err) {
+      } else {
         reports.push({
-          url: `https://${WEBSITE_DOMAINS[siteId].domain}`,
-          company: WEBSITE_DOMAINS[siteId].company,
+          url: `https://${WEBSITE_DOMAINS[item.siteId].domain}`,
+          company: WEBSITE_DOMAINS[item.siteId].company,
           status: 'failed',
           message:
-            err instanceof Error
-              ? err.message
-              : 'تعذر البحث في الموقع حالياً — يمكنك استخدام تبويب «تحليل نص أو صفحة» كبديل.',
+            item.error?.message ||
+            'تعذر البحث في الموقع حالياً — يمكنك استخدام تبويب «تحليل نص أو صفحة» كبديل.',
         });
       }
     }
@@ -2615,44 +2947,6 @@ export async function scrapeSpecificUrls(
     }
 
     if (fetched.ok && fetched.extractedText && fetched.extractedText.length > 100) {
-      if (isGeminiConfigured()) {
-        try {
-          const ai = getGeminiClient();
-          const items = await extractListingsFromTextPayload(ai, fetched.extractedText, {
-            company: fetched.company,
-            url: fetched.finalUrl,
-          });
-          if (items.length > 0) {
-            const filtered = filterExtractedListings(items, { excludeBrokers, excludeDevelopers });
-            if (filtered.accepted.length > 0) {
-              added.push(...filtered.accepted);
-              groundedSources.push({ title: fetched.title || fetched.company, url: fetched.finalUrl });
-              reports.push({
-                url: fetched.finalUrl,
-                company: fetched.company,
-                status: 'extracted',
-                message: `تم سحب ${filtered.accepted.length} وحدة${
-                  filtered.excludedBrokers + filtered.excludedDevelopers > 0
-                    ? ` (استبعاد ${filtered.excludedBrokers} وسيط و ${filtered.excludedDevelopers} مطور)`
-                    : ''
-                }`,
-              });
-            } else {
-              rejectionNotes.push(...filtered.rejectedReasons);
-              reports.push({
-                url: fetched.finalUrl,
-                company: fetched.company,
-                status: 'blocked_or_partial',
-                message: `تم رفض الرابط: ${filtered.rejectedReasons[0] || 'تم رصد وسيط أو مطور عقاري'}`,
-              });
-            }
-            continue;
-          }
-        } catch {
-          // Fall through to zero-Gemini local HTML/text parser
-        }
-      }
-
       const localItems = fetched.html
         ? extractStructuredListingsFromHtml(fetched.html, {
             company: fetched.company,
@@ -2691,45 +2985,66 @@ export async function scrapeSpecificUrls(
       continue;
     }
 
-    // Fallback: try Gemini urlContext only when GEMINI_API_KEY is configured
-    if (!isGeminiConfigured()) {
-      reports.push({
-        url: urlStr,
-        company,
-        status: 'failed',
-        message: `الموقع منع القراءة المباشرة من الخادم (${fetched.error || 'حماية ضد الروبوتات'}). افتح الرابط في متصفحك وانسخ الصفحة أو احفظها HTML ثم أضفها من تبويب «تحليل نص أو صفحة» بدون الحاجة لـ Gemini API.`,
-      });
-      continue;
-    }
-
+    // Free zero-Gemini fallback: look up blocked URLs (Dubizzle, Aqarmap, Bayut, Nawy) via Startpage + URL slug
     try {
-      const ai = getGeminiClient();
-      const ctxRes = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `استخرج جميع بيانات العقار المنشور في هذا الرابط بدقة (المنطقة، الاتجاه، التشطيب، العدادات، الاسانسير، الجراج، الدور، الغرف، الحمامات، المساحة، السعر، توكيل البيع، اسم المالك، رقم التواصل، الملاحظات، وهل المعلن مالك أم وسيط/سمسار أم مطور عقاري): ${urlStr}`,
-          config: {
-            tools: [{ urlContext: {} }],
-          },
-        })
-      );
+      const host = validatedUrl.hostname.replace(/^www\./, '');
+      const decodedPath = decodeURIComponent(validatedUrl.pathname || '');
+      const idMatch = decodedPath.match(/(?:ID|listing\/|property\/)(\d{4,12})/i) || decodedPath.match(/(\d{6,12})/);
+      const slugWords = decodedPath
+        .replace(/[/_.\-]+/g, ' ')
+        .replace(/\b(?:ad|listing|property|compound|ar|en|html|for|sale|ID\d+)\b/gi, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
 
-      const ctxText = (ctxRes.text ?? '').trim();
-      if (ctxText.length > 60) {
-        const items = await extractListingsFromTextPayload(ai, ctxText, {
+      const lookupQueries: string[] = [];
+      if (idMatch?.[1]) {
+        lookupQueries.push(`site:${host} "${idMatch[1]}"`);
+      }
+      if (slugWords.length >= 6) {
+        lookupQueries.push(`site:${host} ${slugWords.split(' ').slice(0, 8).join(' ')}`);
+      }
+      lookupQueries.push(`"${urlStr}"`);
+
+      let matchedHit: StartpageHit | undefined;
+      for (const q of lookupQueries) {
+        const hits = await fetchStartpageResultsPage(q, 1).catch(() => [] as StartpageHit[]);
+        if (hits.length === 0) continue;
+        matchedHit =
+          hits.find((h) => h.url === urlStr || (idMatch?.[1] && h.url.includes(idMatch[1]))) ||
+          hits.find((h) => h.url.includes(host));
+        if (matchedHit) break;
+      }
+
+      const combinedText = matchedHit
+        ? `${matchedHit.title}\n${matchedHit.snippet}\n${slugWords}`
+        : slugWords;
+
+      if (combinedText.trim().length >= 12) {
+        const parsedItem = parseSingleTextBlock(combinedText, {
           company,
           url: urlStr,
         });
-        if (items.length > 0) {
-          const filtered = filterExtractedListings(items, { excludeBrokers, excludeDevelopers });
+        const hasMeaningfulData =
+          parsedItem['السعر النهائي'] !== 'غير محدد' ||
+          parsedItem.المساحة !== 'غير محدد' ||
+          parsedItem['عدد الغرف'] !== 'غير محدد' ||
+          matchedHit !== undefined;
+
+        if (hasMeaningfulData) {
+          const filtered = filterExtractedListings([parsedItem], {
+            excludeBrokers,
+            excludeDevelopers,
+          });
           if (filtered.accepted.length > 0) {
             added.push(...filtered.accepted);
-            groundedSources.push({ title: company, url: urlStr });
+            groundedSources.push({ title: matchedHit?.title || company, url: urlStr });
             reports.push({
               url: urlStr,
               company,
-              status: 'blocked_or_partial',
-              message: `تم الاستخلاص عبر قراءة سياق الرابط (${fetched.error || 'حماية الموقع'})`,
+              status: matchedHit ? 'extracted' : 'blocked_or_partial',
+              message: matchedHit
+                ? 'تم جلب بيانات الرابط مجاناً عبر محرك البحث بدون Gemini API'
+                : 'الموقع حظر القراءة المباشرة؛ تم استخلاص البيانات المتاحة من مسار الرابط مجاناً',
             });
           } else {
             rejectionNotes.push(...filtered.rejectedReasons);
@@ -2743,21 +3058,16 @@ export async function scrapeSpecificUrls(
           continue;
         }
       }
-
-      reports.push({
-        url: urlStr,
-        company,
-        status: 'failed',
-        message: `الموقع منع القراءة الآلية (${fetched.error || 'حماية ضد الروبوتات'}). يمكنك نسخ نص الإعلان ولصقه في تبويب «تحليل نص أو صفحة».`,
-      });
-    } catch (err) {
-      reports.push({
-        url: urlStr,
-        company,
-        status: 'failed',
-        message: err instanceof Error ? err.message : 'تعذر قراءة الرابط',
-      });
+    } catch {
+      // Fall through to helpful manual paste message
     }
+
+    reports.push({
+      url: urlStr,
+      company,
+      status: 'failed',
+      message: `الموقع منع القراءة المباشرة من الخادم (${fetched.error || 'حماية Cloudflare'}). افتح الرابط في متصفحك وانسخ الصفحة أو احفظها HTML ثم أضفها من تبويب «تحليل نص أو صفحة» مجاناً.`,
+    });
   }
 
   const warning =
@@ -2770,7 +3080,7 @@ export async function scrapeSpecificUrls(
 
 /**
  * Mode C: Parse raw Arabic/English ad text or saved HTML page (from Dubizzle, Aqarmap, Facebook, WhatsApp)
- * Works 100% locally without Gemini API, or optionally uses Gemini when configured for plain single-ad text.
+ * Works 100% locally and free without Gemini API.
  */
 export async function parseRawListingText(params: {
   rawText: string;
@@ -2807,24 +3117,9 @@ export async function parseRawListingText(params: {
       })
     : null;
 
-  let parsedListings: PropertyListing[];
-  let quotaWarning: string | undefined;
-
-  if (isHtml || !isGeminiConfigured()) {
-    parsedListings = isHtml
-      ? extractStructuredListingsFromHtml(text, { company, url })
-      : deterministicParseArabicListing(text, { company, url });
-  } else {
-    try {
-      const ai = getGeminiClient();
-      parsedListings = await extractListingsFromTextPayload(ai, text.slice(0, 20000), {
-        company,
-        url,
-      });
-    } catch {
-      parsedListings = deterministicParseArabicListing(text, { company, url });
-    }
-  }
+  const parsedListings = isHtml
+    ? extractStructuredListingsFromHtml(text, { company, url })
+    : deterministicParseArabicListing(text, { company, url });
 
   // Enrich single-ad result with rawTextCheck when full text revealed developer/broker/owner cues
   const enriched = parsedListings.map((item) => {
@@ -2855,7 +3150,7 @@ export async function parseRawListingText(params: {
     }: ${filtered.rejectedReasons[0] || ''}`.trim();
     return {
       listings: [],
-      warning: quotaWarning ? `${rejectWarning} (${quotaWarning})` : rejectWarning,
+      warning: rejectWarning,
     };
   }
 
@@ -2864,10 +3159,9 @@ export async function parseRawListingText(params: {
       ? `تم استبعاد ${filtered.excludedBrokers} إعلان وسيط و ${filtered.excludedDevelopers} إعلان مطور.`
       : undefined;
 
-  const warnings = [filterNote, quotaWarning].filter(Boolean);
   return {
     listings: filtered.accepted,
-    warning: warnings.length > 0 ? warnings.join(' ') : undefined,
+    warning: filterNote,
   };
 }
 

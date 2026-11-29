@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Check, Search, Trash2, Eye, Plus, Phone, MessageCircle, BadgeCheck } from 'lucide-react';
 import { LISTING_COLUMNS, PropertyListing, PublisherStatus, TriState } from '../types/listing';
 
@@ -62,6 +62,40 @@ function getWhatsappHref(listing: PropertyListing): string | null {
   return null;
 }
 
+const WEBSITE_FILTER_DEFINITIONS: Array<{
+  id: string;
+  label: string;
+  matchCompanies: string[];
+}> = [
+  { id: 'Property Finder', label: 'بروبرتي فايندر', matchCompanies: ['Property Finder'] },
+  { id: 'Bayut Egypt', label: 'بيوت مصر', matchCompanies: ['Bayut Egypt'] },
+  { id: 'Nawy', label: 'ناوي', matchCompanies: ['Nawy'] },
+  { id: 'Aqarmap', label: 'عقارماب', matchCompanies: ['Aqarmap'] },
+  { id: 'Dubizzle Egypt', label: 'دوبيزل مصر', matchCompanies: ['Dubizzle Egypt', 'OLX Egypt'] },
+  { id: 'OpenSooq Egypt', label: 'السوق المفتوح', matchCompanies: ['OpenSooq Egypt', 'OpenSooq'] },
+  { id: 'Mourjan', label: 'مرجان', matchCompanies: ['Mourjan'] },
+  { id: 'Facebook', label: 'فيسبوك', matchCompanies: ['Facebook'] },
+];
+
+function getCompanyArabicLabel(company: string): string {
+  const found = WEBSITE_FILTER_DEFINITIONS.find((def) =>
+    def.matchCompanies.some((c) => c.toLowerCase() === company.trim().toLowerCase())
+  );
+  return found ? found.label : company || 'غير محدد';
+}
+
+function getSafeExternalUrl(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export function ListingsTable({
   listings,
   isLoading,
@@ -78,16 +112,43 @@ export function ListingsTable({
   const [editingSalesValue, setEditingSalesValue] = useState<string>('');
   const [copiedTsv, setCopiedTsv] = useState(false);
 
-  const companies = useMemo(() => {
-    const set = new Set<string>();
+  const websiteFilters = useMemo(() => {
+    const countsByKey = new Map<string, number>();
+    const extraCompanies = new Map<string, number>();
+
     for (const item of listings) {
-      if (item.sourceCompany) set.add(item.sourceCompany);
+      const company = (item.sourceCompany || '').trim();
+      if (!company) continue;
+      const matchedDef = WEBSITE_FILTER_DEFINITIONS.find((def) =>
+        def.matchCompanies.some((c) => c.toLowerCase() === company.toLowerCase())
+      );
+      if (matchedDef) {
+        countsByKey.set(matchedDef.id, (countsByKey.get(matchedDef.id) || 0) + 1);
+      } else {
+        extraCompanies.set(company, (extraCompanies.get(company) || 0) + 1);
+      }
     }
-    return ['الكل', ...Array.from(set)];
+
+    const tabs: Array<{ id: string; label: string; count: number }> = [
+      { id: 'الكل', label: 'كل المواقع', count: listings.length },
+      ...WEBSITE_FILTER_DEFINITIONS.map((def) => ({
+        id: def.id,
+        label: def.label,
+        count: countsByKey.get(def.id) || 0,
+      })),
+    ];
+
+    for (const [company, count] of extraCompanies.entries()) {
+      tabs.push({ id: company, label: company, count });
+    }
+
+    return tabs;
   }, [listings]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
+    const activeDef = WEBSITE_FILTER_DEFINITIONS.find((def) => def.id === companyFilter);
+
     return listings.filter((item) => {
       if (
         segment === 'verified' &&
@@ -103,7 +164,18 @@ export function ListingsTable({
       }
       if (segment === 'garden' && !/جاردن|حديقة/.test(item.الدور)) return false;
       if (segment === 'needs_sales' && item['معلومات السيلز والعمولة'].trim() !== '') return false;
-      if (companyFilter !== 'الكل' && item.sourceCompany !== companyFilter) return false;
+
+      if (companyFilter !== 'الكل') {
+        const company = (item.sourceCompany || '').trim();
+        if (activeDef) {
+          const matches = activeDef.matchCompanies.some(
+            (c) => c.toLowerCase() === company.toLowerCase()
+          );
+          if (!matches) return false;
+        } else if (company !== companyFilter) {
+          return false;
+        }
+      }
 
       if (!q) return true;
       return (
@@ -114,13 +186,23 @@ export function ListingsTable({
         item['اسم المالك'].toLowerCase().includes(q) ||
         item['رقم التواصل'].toLowerCase().includes(q) ||
         item.ملحوظات.toLowerCase().includes(q) ||
-        item['معلومات السيلز والعمولة'].toLowerCase().includes(q)
+        item['معلومات السيلز والعمولة'].toLowerCase().includes(q) ||
+        item.sourceCompany.toLowerCase().includes(q)
       );
     });
   }, [listings, searchQuery, segment, companyFilter]);
 
   const [currentPage, setCurrentPage] = useState<number>(1);
   const PAGE_SIZE = 50;
+  const topListingIdRef = useRef<string | undefined>(listings[0]?.id);
+
+  useEffect(() => {
+    const topId = listings[0]?.id;
+    if (topId && topListingIdRef.current && topId !== topListingIdRef.current) {
+      setCurrentPage(1);
+    }
+    topListingIdRef.current = topId;
+  }, [listings]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(currentPage, totalPages);
@@ -197,99 +279,126 @@ export function ListingsTable({
       </div>
 
       {/* Filter & Search Toolbar */}
-      <div className="bg-white border border-slate-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
-          <div className="relative flex-1 max-w-sm min-w-[200px]">
-            <Search
-              className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              type="search"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="بحث بالمنطقة، السعر، المساحة، الرقم..."
-              className="w-full h-9 pr-9 pl-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-teal-700"
-            />
+      <div className="bg-white border border-slate-200 rounded-xl p-3 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
+            <div className="relative flex-1 max-w-sm min-w-[200px]">
+              <Search
+                className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => {
+                  setSearchQuery(e.target.value);
+                  setCurrentPage(1);
+                }}
+                placeholder="بحث بالمنطقة، السعر، المساحة، الرقم..."
+                className="w-full h-9 pr-9 pl-3 text-sm bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-teal-700"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
+              {(
+                [
+                  { id: 'all', label: 'الكل' },
+                  { id: 'verified', label: 'بدون وسيط ومطور' },
+                  { id: 'owner', label: 'من المالك' },
+                  { id: 'resale', label: 'ريسيل' },
+                  { id: 'garden', label: 'ارضي بجاردن' },
+                  { id: 'needs_sales', label: 'بدون عمولة' },
+                ] as Array<{ id: SegmentFilter; label: string }>
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setSegment(tab.id);
+                    setCurrentPage(1);
+                  }}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    segment === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto">
-            {(
-              [
-                { id: 'all', label: 'الكل' },
-                { id: 'verified', label: 'بدون وسيط ومطور' },
-                { id: 'owner', label: 'من المالك' },
-                { id: 'resale', label: 'ريسيل' },
-                { id: 'garden', label: 'ارضي بجاردن' },
-                { id: 'needs_sales', label: 'بدون عمولة' },
-              ] as Array<{ id: SegmentFilter; label: string }>
-            ).map((tab) => (
+          <div className="flex items-center gap-2 shrink-0">
+            {selectedIds.size > 0 && (
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setSegment(tab.id)}
-                className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  segment === tab.id
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+                onClick={async () => {
+                  await onDeleteSelected(Array.from(selectedIds));
+                  setSelectedIds(new Set());
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors cursor-pointer"
               >
-                {tab.label}
+                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>حذف المحدد ({selectedIds.size})</span>
               </button>
-            ))}
-          </div>
+            )}
 
-          <select
-            aria-label="تصفية حسب الموقع المصدر"
-            value={companyFilter}
-            onChange={(e) => setCompanyFilter(e.target.value)}
-            className="h-9 px-3 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:outline-none focus:border-teal-700"
-          >
-            {companies.map((c) => (
-              <option key={c} value={c}>
-                {c === 'الكل' ? 'كل المصادر' : c}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          {selectedIds.size > 0 && (
             <button
               type="button"
-              onClick={async () => {
-                await onDeleteSelected(Array.from(selectedIds));
-                setSelectedIds(new Set());
-              }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 rounded-lg hover:bg-red-100 transition-colors cursor-pointer"
+              onClick={handleCopyTsv}
+              disabled={filtered.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-              <span>حذف المحدد ({selectedIds.size})</span>
+              {copiedTsv ? (
+                <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+              <span>{copiedTsv ? 'تم النسخ لـ Sheets' : 'نسخ لـ Google Sheets'}</span>
             </button>
-          )}
 
-          <button
-            type="button"
-            onClick={handleCopyTsv}
-            disabled={filtered.length === 0}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
-          >
-            {copiedTsv ? (
-              <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
-            ) : (
-              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
-            )}
-            <span>{copiedTsv ? 'تم النسخ لـ Sheets' : 'نسخ لـ Google Sheets'}</span>
-          </button>
+            <button
+              type="button"
+              onClick={onGoToScrape}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>جلب عروض جديدة</span>
+            </button>
+          </div>
+        </div>
 
-          <button
-            type="button"
-            onClick={onGoToScrape}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100 transition-colors cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>جلب عروض جديدة</span>
-          </button>
+        {/* Per-Website Filter Bar */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-semibold text-slate-600 ml-1 shrink-0">عرض حسب الموقع:</span>
+          {websiteFilters.map((site) => {
+            const active = companyFilter === site.id;
+            return (
+              <button
+                key={site.id}
+                type="button"
+                onClick={() => {
+                  setCompanyFilter(site.id);
+                  setCurrentPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-teal-700 border-teal-700 text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span>{site.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 text-[11px] rounded tabular-nums ${
+                    active ? 'bg-teal-800 text-teal-50' : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  {site.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -340,6 +449,9 @@ export function ListingsTable({
                   <th className="py-2.5 px-3 whitespace-nowrap border-l border-slate-100 min-w-[125px]">
                     فحص المعلن
                   </th>
+                  <th className="py-2.5 px-3 whitespace-nowrap border-l border-slate-100 min-w-[120px]">
+                    المصدر
+                  </th>
                   {LISTING_COLUMNS.map((col) => (
                     <th
                       key={String(col.key)}
@@ -354,6 +466,8 @@ export function ListingsTable({
                 {paginatedRows.map((item) => {
                   const isSelected = selectedIds.has(item.id);
                   const isEditingSales = editingSalesId === item.id;
+                  const safeSourceUrl = getSafeExternalUrl(item.sourceUrl);
+                  const sourceLabel = getCompanyArabicLabel(item.sourceCompany);
                   return (
                     <tr
                       key={item.id}
@@ -394,6 +508,22 @@ export function ListingsTable({
                             />
                           )}
                         </div>
+                      </td>
+                      <td className="py-2 px-3 border-l border-slate-100 whitespace-nowrap">
+                        {safeSourceUrl ? (
+                          <a
+                            href={safeSourceUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-block px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-800 hover:bg-teal-50 hover:text-teal-900 rounded border border-slate-200 transition-colors"
+                          >
+                            {sourceLabel}
+                          </a>
+                        ) : (
+                          <span className="inline-block px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-700 rounded border border-slate-200">
+                            {sourceLabel}
+                          </span>
+                        )}
                       </td>
 
                       {LISTING_COLUMNS.map((col) => {

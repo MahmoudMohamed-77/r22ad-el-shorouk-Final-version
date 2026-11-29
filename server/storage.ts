@@ -1,10 +1,33 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { PropertyListing } from '../src/types/listing.ts';
+import type { PropertyListing, ScrapeScheduleConfig } from '../src/types/listing.ts';
+import { appEvents } from './events.ts';
 import { resolveConfinedPath } from './security.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LISTINGS_FILE = resolveConfinedPath(DATA_DIR, 'listings.json');
+const SCHEDULE_FILE = resolveConfinedPath(DATA_DIR, 'schedule.json');
+
+export const DEFAULT_SCHEDULE_CONFIG: ScrapeScheduleConfig = {
+  enabled: true,
+  intervalMinutes: 1,
+  websites: [
+    'dubizzle',
+    'aqarmap',
+    'propertyfinder',
+    'bayut',
+    'nawy',
+    'opensooq',
+    'mourjan',
+    'facebook',
+  ],
+  sellerFilter: 'all',
+  district: 'الكل',
+  unitType: 'الكل',
+  excludeBrokers: true,
+  excludeDevelopers: true,
+  verifiedOnly: false,
+};
 
 let writeQueue: Promise<void> = Promise.resolve();
 
@@ -84,6 +107,10 @@ export async function appendListings(
     resultAdded = toInsert;
   });
 
+  if (resultAdded.length > 0) {
+    appEvents.emitListingsChanged();
+  }
+
   return { added: resultAdded, skippedDuplicates: skipped };
 }
 
@@ -110,6 +137,10 @@ export async function updateListingById(
     updatedItem = next;
   });
 
+  if (updatedItem) {
+    appEvents.emitListingsChanged();
+  }
+
   return updatedItem;
 }
 
@@ -125,6 +156,10 @@ export async function deleteListingById(id: string): Promise<boolean> {
       await fs.writeFile(LISTINGS_FILE, JSON.stringify(next, null, 2), 'utf8');
     }
   });
+
+  if (deleted) {
+    appEvents.emitListingsChanged();
+  }
 
   return deleted;
 }
@@ -143,5 +178,52 @@ export async function bulkDeleteListings(ids: string[]): Promise<number> {
     }
   });
 
+  if (removedCount > 0) {
+    appEvents.emitListingsChanged();
+  }
+
   return removedCount;
+}
+
+export async function readScheduleConfig(): Promise<ScrapeScheduleConfig> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  try {
+    const raw = await fs.readFile(SCHEDULE_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<ScrapeScheduleConfig>;
+    return {
+      ...DEFAULT_SCHEDULE_CONFIG,
+      ...parsed,
+      intervalMinutes:
+        typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
+          ? Math.min(Math.round(parsed.intervalMinutes), 1440)
+          : 1,
+      websites:
+        Array.isArray(parsed.websites) && parsed.websites.length > 0
+          ? parsed.websites
+          : DEFAULT_SCHEDULE_CONFIG.websites,
+    };
+  } catch {
+    await fs.writeFile(SCHEDULE_FILE, JSON.stringify(DEFAULT_SCHEDULE_CONFIG, null, 2), 'utf8');
+    return { ...DEFAULT_SCHEDULE_CONFIG };
+  }
+}
+
+export async function saveScheduleConfig(config: ScrapeScheduleConfig): Promise<ScrapeScheduleConfig> {
+  const safe: ScrapeScheduleConfig = {
+    ...DEFAULT_SCHEDULE_CONFIG,
+    ...config,
+    intervalMinutes:
+      typeof config.intervalMinutes === 'number' && config.intervalMinutes >= 1
+        ? Math.min(Math.round(config.intervalMinutes), 1440)
+        : 1,
+    websites:
+      Array.isArray(config.websites) && config.websites.length > 0
+        ? config.websites
+        : DEFAULT_SCHEDULE_CONFIG.websites,
+  };
+  await enqueueWrite(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(SCHEDULE_FILE, JSON.stringify(safe, null, 2), 'utf8');
+  });
+  return safe;
 }

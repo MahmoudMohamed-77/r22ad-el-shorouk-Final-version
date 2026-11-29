@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { TopBar, ActiveTab } from './components/TopBar';
 import { ListingsTable } from './components/ListingsTable';
 import { ScrapePanel } from './components/ScrapePanel';
 import { ListingDetailDrawer } from './components/ListingDetailDrawer';
 import { PriceGuidePanel } from './components/PriceGuidePanel';
-import { PropertyListing, ScrapeResponse } from './types/listing';
+import { PropertyListing, ScrapeResponse, ScrapeScheduleState } from './types/listing';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('table');
@@ -13,26 +13,80 @@ export default function App() {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [selectedListing, setSelectedListing] = useState<PropertyListing | null>(null);
   const [preselectedDistrict, setPreselectedDistrict] = useState<string | undefined>(undefined);
+  const [scheduleState, setScheduleState] = useState<ScrapeScheduleState | null>(null);
+  const initialMountRef = useRef(true);
 
-  const loadListings = useCallback(async () => {
-    setIsLoading(true);
-    setErrorMsg(null);
+  const loadListings = useCallback(async (silent = false) => {
+    if (!silent) {
+      setIsLoading(true);
+      setErrorMsg(null);
+    }
     try {
       const response = await fetch('/api/listings');
       const data = await response.json();
       if (!response.ok) {
         throw new Error(data.error || 'تعذر تحميل الوحدات.');
       }
-      setListings(Array.isArray(data.listings) ? data.listings : []);
+      const nextList: PropertyListing[] = Array.isArray(data.listings) ? data.listings : [];
+      setListings((prev) => {
+        if (
+          silent &&
+          prev.length === nextList.length &&
+          prev[0]?.id === nextList[0]?.id
+        ) {
+          return prev;
+        }
+        return nextList;
+      });
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ غير متوقع أثناء التحميل.');
+      if (!silent) {
+        setErrorMsg(err instanceof Error ? err.message : 'حدث خطأ غير متوقع أثناء التحميل.');
+      }
     } finally {
-      setIsLoading(false);
+      if (!silent) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
   useEffect(() => {
-    loadListings();
+    void loadListings(false);
+  }, [loadListings]);
+
+  useEffect(() => {
+    if (initialMountRef.current) {
+      initialMountRef.current = false;
+      return;
+    }
+    if (activeTab === 'table') {
+      void loadListings(true);
+    }
+  }, [activeTab, loadListings]);
+
+  useEffect(() => {
+    let closed = false;
+    const source = new EventSource('/api/events');
+
+    source.addEventListener('listings', () => {
+      if (!closed) {
+        void loadListings(true);
+      }
+    });
+
+    source.addEventListener('schedule', (event) => {
+      if (closed) return;
+      try {
+        const next = JSON.parse((event as MessageEvent<string>).data) as ScrapeScheduleState;
+        setScheduleState(next);
+      } catch {
+        // Ignore malformed SSE payload
+      }
+    });
+
+    return () => {
+      closed = true;
+      source.close();
+    };
   }, [loadListings]);
 
   const handleScrapeCompleted = (result: ScrapeResponse) => {
@@ -144,7 +198,10 @@ export default function App() {
           <ScrapePanel
             mode={activeTab}
             initialDistrict={preselectedDistrict}
+            scheduleState={scheduleState}
+            onScheduleStateChange={setScheduleState}
             onScrapeCompleted={handleScrapeCompleted}
+            onListingsRefresh={() => void loadListings(true)}
             onSwitchToTable={() => setActiveTab('table')}
           />
         )}

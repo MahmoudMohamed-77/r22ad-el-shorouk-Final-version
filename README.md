@@ -41,7 +41,7 @@
 
 ### المتطلبات
 - Node.js 22+
-- مفتاح `GEMINI_API_KEY`
+- لا يتطلب أي مفتاح API (يعمل مجاناً بالكامل بدون `GEMINI_API_KEY`)
 
 ### خطوات التشغيل
 
@@ -50,23 +50,13 @@
    npm install
    ```
 
-2. إنشاء ملف `.env` في المجلد الرئيسي وإضافة المفتاح:
-   ```env
-   GEMINI_API_KEY="YOUR_GEMINI_API_KEY"
-   ```
-
-3. تشغيل بيئة التطوير (الخادم + الواجهة على المنفذ `3000`):
+2. تشغيل بيئة التطوير (الخادم + الواجهة على المنفذ `3000`):
    ```bash
    npm run dev
    ```
 
-4. البناء والتشغيل للإنتاج:
+3. البناء والتشغيل للإنتاج:
    ```bash
    npm run build
    NODE_ENV=production npm start
    ```
-
-## النشر على Google AI Studio / Cloud Run
-
-1. تأكد من إضافة `GEMINI_API_KEY` في **Settings > Secrets**.
-2. اضغط زر **Deploy** من أعلى الواجهة لنشر التطبيق على Cloud Run.

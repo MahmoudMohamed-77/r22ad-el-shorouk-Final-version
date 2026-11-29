@@ -1,0 +1,20 @@
+{
+  "enabled": true,
+  "intervalMinutes": 1,
+  "websites": [
+    "dubizzle",
+    "aqarmap",
+    "propertyfinder",
+    "bayut",
+    "nawy",
+    "opensooq",
+    "mourjan",
+    "facebook"
+  ],
+  "sellerFilter": "all",
+  "district": "الكل",
+  "unitType": "الكل",
+  "excludeBrokers": true,
+  "excludeDevelopers": true,
+  "verifiedOnly": false
+}

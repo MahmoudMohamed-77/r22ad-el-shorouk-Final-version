@@ -79,6 +79,9 @@ export type TargetWebsiteId =
   | 'propertyfinder'
   | 'bayut'
   | 'nawy'
+  | 'opensooq'
+  | 'mourjan'
+  | 'facebook'
   | 'olx'
   | 'all';
 
@@ -154,4 +157,27 @@ export interface PriceGuideResponse {
   aqarmapHighlights: AqarmapPriceGuideItem[];
   aqarmapTotalListingsHint?: string;
   updatedAt: string;
+}
+
+export interface ScrapeScheduleConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  websites: TargetWebsiteId[];
+  sellerFilter: 'all' | 'owner' | 'resale';
+  district: string;
+  unitType: string;
+  excludeBrokers: boolean;
+  excludeDevelopers: boolean;
+  verifiedOnly: boolean;
+}
+
+export interface ScrapeScheduleState {
+  config: ScrapeScheduleConfig;
+  isRunning: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  lastAddedCount: number;
+  lastSkippedDuplicates: number;
+  totalAutoAdded: number;
+  lastError: string | null;
 }

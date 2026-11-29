@@ -1,20 +1,55 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
-import { ExternalLink, Globe, Link2, FileText, Loader2, AlertCircle, CheckCircle2, ShieldCheck, Upload } from 'lucide-react';
-import { ScrapeAttemptReport, ScrapeResponse, TargetWebsiteId } from '../types/listing';
+import { ExternalLink, Globe, Link2, FileText, Loader2, AlertCircle, CheckCircle2, ShieldCheck, Upload, Clock, Play } from 'lucide-react';
+import { ScrapeAttemptReport, ScrapeResponse, ScrapeScheduleState, TargetWebsiteId } from '../types/listing';
 
 interface ScrapePanelProps {
   mode: 'search' | 'url' | 'text';
   initialDistrict?: string;
+  scheduleState: ScrapeScheduleState | null;
+  onScheduleStateChange: (next: ScrapeScheduleState) => void;
   onScrapeCompleted: (res: ScrapeResponse) => void;
+  onListingsRefresh?: () => void;
   onSwitchToTable: () => void;
 }
 
-const WEBSITE_OPTIONS: Array<{ id: Exclude<TargetWebsiteId, 'all'>; label: string; domain: string }> = [
-  { id: 'dubizzle', label: 'دوبيزل مصر (OLX)', domain: 'dubizzle.com.eg' },
-  { id: 'aqarmap', label: 'عقارماب', domain: 'aqarmap.com.eg' },
-  { id: 'propertyfinder', label: 'بروبرتي فايندر', domain: 'propertyfinder.eg' },
-  { id: 'bayut', label: 'بيوت مصر', domain: 'bayut.eg' },
-  { id: 'nawy', label: 'ناوي (ريسيل)', domain: 'nawy.com' },
+const ALL_ACTIVE_WEBSITES: Array<Exclude<TargetWebsiteId, 'all'>> = [
+  'propertyfinder',
+  'bayut',
+  'nawy',
+  'aqarmap',
+  'dubizzle',
+  'opensooq',
+  'mourjan',
+  'facebook',
+];
+
+const WEBSITE_CATEGORIES: Array<{
+  title: string;
+  items: Array<{ id: Exclude<TargetWebsiteId, 'all'>; label: string; domain: string }>;
+}> = [
+  {
+    title: 'البوابات العقارية المتخصصة (بيانات منظمة وريسيل كمبوندات)',
+    items: [
+      { id: 'propertyfinder', label: 'بروبرتي فايندر', domain: 'propertyfinder.eg' },
+      { id: 'bayut', label: 'بيوت مصر', domain: 'bayut.eg' },
+      { id: 'nawy', label: 'ناوي (ريسيل)', domain: 'nawy.com' },
+      { id: 'aqarmap', label: 'عقارماب', domain: 'aqarmap.com.eg' },
+      { id: 'dubizzle', label: 'دوبيزل مصر (OLX)', domain: 'dubizzle.com.eg' },
+    ],
+  },
+  {
+    title: 'الإعلانات المبوبة والمنصات المباشرة (من المالك)',
+    items: [
+      { id: 'opensooq', label: 'السوق المفتوح', domain: 'eg.opensooq.com' },
+      { id: 'mourjan', label: 'مرجان', domain: 'eg.mourjan.com' },
+    ],
+  },
+  {
+    title: 'قنوات التواصل والمجتمعات المحلية (فرص ولقطة الشروق)',
+    items: [
+      { id: 'facebook', label: 'فيسبوك ومجموعات الشروق', domain: 'facebook.com' },
+    ],
+  },
 ];
 
 const SHOROUK_DISTRICTS = [
@@ -25,6 +60,9 @@ const SHOROUK_DISTRICTS = [
   'الباتيو كازا',
   'الباتيو برايم',
   'مدينة وصال',
+  'ديفينا جاردنز',
+  'معادي فيو',
+  'الشروق سبرينجز',
   'كمبوند الشروق 2000',
   'مايان الشروق',
   'كليوباترا بالاس',
@@ -33,6 +71,15 @@ const SHOROUK_DISTRICTS = [
   'بانوراما الشروق',
   'حي النادي',
   'حي النخيل',
+  'المنطقة الأولى',
+  'المنطقة الثانية',
+  'المنطقة الثالثة',
+  'المنطقة الرابعة',
+  'المنطقة الخامسة',
+  'المنطقة السادسة',
+  'المنطقة السابعة',
+  'المنطقة الثامنة',
+  'المنطقة التاسعة',
   'الحي الأول',
   'الحي الثاني',
   'الحي الثالث',
@@ -73,17 +120,23 @@ function sanitizeHref(url: string): string | null {
   }
 }
 
-export function ScrapePanel({ mode, initialDistrict, onScrapeCompleted, onSwitchToTable }: ScrapePanelProps) {
+export function ScrapePanel({
+  mode,
+  initialDistrict,
+  scheduleState,
+  onScheduleStateChange,
+  onScrapeCompleted,
+  onListingsRefresh,
+  onSwitchToTable,
+}: ScrapePanelProps) {
   // Search mode state
-  const [selectedWebsites, setSelectedWebsites] = useState<Array<Exclude<TargetWebsiteId, 'all'>>>([
-    'dubizzle',
-    'aqarmap',
-    'propertyfinder',
-  ]);
+  const [selectedWebsites, setSelectedWebsites] = useState<Array<Exclude<TargetWebsiteId, 'all'>>>(
+    ALL_ACTIVE_WEBSITES
+  );
   const [sellerFilter, setSellerFilter] = useState<'all' | 'owner' | 'resale'>('all');
   const [district, setDistrict] = useState<string>('الكل');
   const [unitType, setUnitType] = useState<string>('الكل');
-  const [maxPages, setMaxPages] = useState<number>(5);
+  const [maxPages, setMaxPages] = useState<number>(100);
   const [startPage, setStartPage] = useState<number>(1);
   const [customQuery, setCustomQuery] = useState<string>('');
   const [excludeBrokers, setExcludeBrokers] = useState<boolean>(true);
@@ -117,6 +170,55 @@ export function ScrapePanel({ mode, initialDistrict, onScrapeCompleted, onSwitch
   } | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lastResult, setLastResult] = useState<ScrapeResponse | null>(null);
+
+  // Scheduled auto-scrape state (synced via App SSE stream)
+  const [scheduleBusy, setScheduleBusy] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (mode !== 'search' || scheduleState !== null) return;
+    let active = true;
+    void fetch('/api/schedule')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data) {
+          onScheduleStateChange(data as ScrapeScheduleState);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [mode, scheduleState, onScheduleStateChange]);
+
+  const handleUpdateSchedule = async (patch: Record<string, unknown>) => {
+    setScheduleBusy(true);
+    try {
+      const res = await fetch('/api/schedule', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        onScheduleStateChange((await res.json()) as ScrapeScheduleState);
+      }
+    } finally {
+      setScheduleBusy(false);
+    }
+  };
+
+  const handleRunScheduleNow = async () => {
+    setScheduleBusy(true);
+    try {
+      const res = await fetch('/api/schedule/run-now', { method: 'POST' });
+      if (res.ok) {
+        const next = (await res.json()) as ScrapeScheduleState;
+        onScheduleStateChange(next);
+        onListingsRefresh?.();
+      }
+    } finally {
+      setScheduleBusy(false);
+    }
+  };
 
   const toggleWebsite = (id: Exclude<TargetWebsiteId, 'all'>) => {
     setSelectedWebsites((prev) =>
@@ -265,6 +367,14 @@ export function ScrapePanel({ mode, initialDistrict, onScrapeCompleted, onSwitch
           setSourceCompany('Property Finder');
         } else if (lower.includes('bayut') || content.includes('bayut.eg')) {
           setSourceCompany('Bayut Egypt');
+        } else if (lower.includes('nawy') || content.includes('nawy.com')) {
+          setSourceCompany('Nawy');
+        } else if (lower.includes('opensooq') || content.includes('opensooq.com')) {
+          setSourceCompany('OpenSooq Egypt');
+        } else if (lower.includes('mourjan') || content.includes('mourjan.com')) {
+          setSourceCompany('Mourjan');
+        } else if (lower.includes('facebook') || content.includes('facebook.com')) {
+          setSourceCompany('Facebook');
         }
       }
       setErrorMsg(null);
@@ -333,25 +443,30 @@ export function ScrapePanel({ mode, initialDistrict, onScrapeCompleted, onSwitch
             </div>
 
             {/* Target Websites */}
-            <div className="space-y-2.5">
+            <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="block text-sm font-semibold text-slate-800">
-                  المواقع المستهدفة
+                  المواقع والمنصات المستهدفة (8 مصادر)
                 </label>
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    onClick={() =>
-                      setSelectedWebsites(['dubizzle', 'aqarmap', 'propertyfinder', 'bayut', 'nawy'])
-                    }
-                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
+                    onClick={() => setSelectedWebsites(ALL_ACTIVE_WEBSITES)}
+                    className="px-2.5 py-1 text-xs font-medium text-slate-800 bg-slate-100 hover:bg-slate-200 rounded-md transition-colors cursor-pointer"
                   >
-                    تحديد الكل
+                    تحديد الكل (8 مواقع)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedWebsites(['propertyfinder', 'aqarmap', 'dubizzle'])}
+                    className="px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer"
+                  >
+                    بروبرتي فايندر + عقارماب + دوبيزل فقط
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      setSelectedWebsites(['propertyfinder', 'aqarmap', 'bayut']);
+                      setSelectedWebsites(['propertyfinder', 'aqarmap', 'bayut', 'nawy']);
                       setSellerFilter('resale');
                       setExcludeDevelopers(true);
                       setExcludeBrokers(false);
@@ -359,28 +474,53 @@ export function ScrapePanel({ mode, initialDistrict, onScrapeCompleted, onSwitch
                     }}
                     className="px-2.5 py-1 text-xs font-medium text-teal-900 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded-md transition-colors cursor-pointer"
                   >
-                    ريسيل الكمبوندات (بروبرتي فايندر + عقارماب + بيوت)
+                    ريسيل الكمبوندات (بروبرتي فايندر + بيوت + ناوي + عقارماب)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedWebsites(['dubizzle', 'opensooq', 'mourjan', 'facebook']);
+                      setSellerFilter('owner');
+                      setExcludeDevelopers(true);
+                      setExcludeBrokers(true);
+                      setVerifiedOnly(false);
+                    }}
+                    className="px-2.5 py-1 text-xs font-medium text-emerald-900 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded-md transition-colors cursor-pointer"
+                  >
+                    من المالك والمجتمعات (دوبيزل + السوق المفتوح + مرجان + فيسبوك)
                   </button>
                 </div>
               </div>
-              <div className="flex flex-wrap gap-2">
-                {WEBSITE_OPTIONS.map((site) => {
-                  const selected = selectedWebsites.includes(site.id);
-                  return (
-                    <button
-                      key={site.id}
-                      type="button"
-                      onClick={() => toggleWebsite(site.id)}
-                      className={`px-3.5 py-2 text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        selected
-                          ? 'bg-teal-50 border-teal-700 text-teal-900'
-                          : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
-                    >
-                      {site.label}
-                    </button>
-                  );
-                })}
+
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                {WEBSITE_CATEGORIES.map((group) => (
+                  <div
+                    key={group.title}
+                    className="bg-slate-50/70 border border-slate-200 rounded-lg p-3 space-y-2"
+                  >
+                    <div className="text-[11px] font-semibold text-slate-600">{group.title}</div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {group.items.map((site) => {
+                        const selected = selectedWebsites.includes(site.id);
+                        return (
+                          <button
+                            key={site.id}
+                            type="button"
+                            onClick={() => toggleWebsite(site.id)}
+                            title={site.domain}
+                            className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                              selected
+                                ? 'bg-teal-50 border-teal-700 text-teal-900'
+                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            {site.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
 
@@ -576,14 +716,89 @@ export function ScrapePanel({ mode, initialDistrict, onScrapeCompleted, onSwitch
               {(selectedWebsites.includes('dubizzle') ||
                 selectedWebsites.includes('aqarmap') ||
                 selectedWebsites.includes('nawy') ||
-                selectedWebsites.includes('bayut')) && (
+                selectedWebsites.includes('bayut') ||
+                selectedWebsites.includes('opensooq') ||
+                selectedWebsites.includes('mourjan') ||
+                selectedWebsites.includes('facebook')) && (
                 <p className="text-xs text-slate-600 leading-relaxed pt-1 border-t border-slate-200">
-                  يعمل البحث التلقائي في جميع المنصات (دوبيزل، عقارماب السكني والتجاري، بروبرتي فايندر، بيوت مصر، وناوي) مباشرة بدون Gemini API، مع استخراج خطط السداد وسعر المتر وروابط التواصل المباشر.
+                  يعمل البحث التلقائي في جميع المنصات (بروبرتي فايندر، بيوت، ناوي، عقارماب، دوبيزل، السوق المفتوح، مرجان، وفيسبوك) مجاناً بدون Gemini API، مع استخراج خطط السداد وسعر المتر وروابط التواصل المباشر.
                 </p>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              {/* Auto-Schedule Strip */}
+              <div className="flex flex-wrap items-center gap-3 text-xs bg-slate-50 border border-slate-200 rounded-lg px-3.5 py-2">
+                <Clock className="w-4 h-4 text-teal-700 shrink-0" aria-hidden="true" />
+                <label className="flex items-center gap-2 font-semibold text-slate-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={scheduleState?.config.enabled ?? true}
+                    disabled={scheduleBusy}
+                    onChange={(e) =>
+                      void handleUpdateSchedule({
+                        enabled: e.target.checked,
+                        websites: selectedWebsites.length > 0 ? selectedWebsites : ['all'],
+                        sellerFilter,
+                        district,
+                        unitType,
+                        excludeBrokers,
+                        excludeDevelopers,
+                        verifiedOnly,
+                      })
+                    }
+                    className="rounded border-slate-300 text-teal-700 focus:ring-teal-700 cursor-pointer"
+                  />
+                  <span>الجدولة التلقائية</span>
+                </label>
+
+                <select
+                  aria-label="فترة التكرار"
+                  value={scheduleState?.config.intervalMinutes ?? 1}
+                  disabled={scheduleBusy}
+                  onChange={(e) =>
+                    void handleUpdateSchedule({
+                      intervalMinutes: Number(e.target.value),
+                      websites: selectedWebsites.length > 0 ? selectedWebsites : ['all'],
+                      sellerFilter,
+                      district,
+                      unitType,
+                      excludeBrokers,
+                      excludeDevelopers,
+                      verifiedOnly,
+                    })
+                  }
+                  className="h-7 px-2 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+                >
+                  <option value={1}>كل دقيقة</option>
+                  <option value={5}>كل 5 دقائق</option>
+                  <option value={15}>كل 15 دقيقة</option>
+                  <option value={30}>كل 30 دقيقة</option>
+                  <option value={60}>كل ساعة</option>
+                </select>
+
+                <button
+                  type="button"
+                  disabled={scheduleBusy || scheduleState?.isRunning}
+                  onClick={() => void handleRunScheduleNow()}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 disabled:opacity-50 cursor-pointer"
+                >
+                  {scheduleState?.isRunning ? (
+                    <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <Play className="w-3 h-3" aria-hidden="true" />
+                  )}
+                  <span>{scheduleState?.isRunning ? 'جاري الفحص...' : 'تشغيل الآن'}</span>
+                </button>
+
+                {scheduleState?.lastRunAt && (
+                  <span className="text-slate-500 tabular-nums">
+                    آخر فحص: {new Date(scheduleState.lastRunAt).toLocaleTimeString('ar-EG')} · أضيف{' '}
+                    {scheduleState.lastAddedCount}
+                  </span>
+                )}
+              </div>
+
               <button
                 type="submit"
                 disabled={isLoading}

@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import fs from 'node:fs';
 import path from 'node:path';
 import { LISTING_COLUMNS, type PropertyListing, type ScrapeSearchRequest } from './src/types/listing.ts';
 import {
@@ -16,6 +17,13 @@ import {
   readListings,
   updateListingById,
 } from './server/storage.ts';
+import { appEvents, type AppRealtimeEvent } from './server/events.ts';
+import {
+  getScheduleState,
+  initScheduler,
+  triggerScheduledRunNow,
+  updateSchedule,
+} from './server/scheduler.ts';
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -31,7 +39,7 @@ async function startServer() {
   app.use(express.json({ limit: '10mb' }));
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    res.json({ ok: true, hasGeminiKey: Boolean(process.env.GEMINI_API_KEY?.trim()) });
+    res.json({ ok: true, freeMode: true });
   });
 
   app.get('/api/listings', async (_req: Request, res: Response) => {
@@ -291,7 +299,89 @@ async function startServer() {
     }
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  app.get('/api/schedule', (_req: Request, res: Response) => {
+    res.json(getScheduleState());
+  });
+
+  app.get('/api/events', (req: Request, res: Response) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+    res.write('retry: 15000\n\n');
+
+    const sendEvent = (event: AppRealtimeEvent) => {
+      if (res.writableEnded) return;
+      if (event.type === 'schedule') {
+        res.write(`event: schedule\ndata: ${JSON.stringify(getScheduleState())}\n\n`);
+      } else {
+        res.write(`event: listings\ndata: ${JSON.stringify({ timestamp: event.timestamp })}\n\n`);
+      }
+    };
+
+    const onUpdate = (event: AppRealtimeEvent) => sendEvent(event);
+    appEvents.on('update', onUpdate);
+
+    // Send initial schedule snapshot over the stream immediately
+    res.write(`event: schedule\ndata: ${JSON.stringify(getScheduleState())}\n\n`);
+
+    const keepalive = setInterval(() => {
+      if (!res.writableEnded) {
+        res.write(': keepalive\n\n');
+      }
+    }, 25_000);
+
+    req.on('close', () => {
+      clearInterval(keepalive);
+      appEvents.off('update', onUpdate);
+    });
+  });
+
+  app.put('/api/schedule', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const patch: Partial<import('./src/types/listing.ts').ScrapeScheduleConfig> = {};
+      if (typeof body.enabled === 'boolean') patch.enabled = body.enabled;
+      if (typeof body.intervalMinutes === 'number') patch.intervalMinutes = body.intervalMinutes;
+      if (Array.isArray(body.websites)) {
+        patch.websites = body.websites as import('./src/types/listing.ts').TargetWebsiteId[];
+      }
+      if (body.sellerFilter === 'all' || body.sellerFilter === 'owner' || body.sellerFilter === 'resale') {
+        patch.sellerFilter = body.sellerFilter;
+      }
+      if (typeof body.district === 'string') patch.district = body.district;
+      if (typeof body.unitType === 'string') patch.unitType = body.unitType;
+      if (typeof body.excludeBrokers === 'boolean') patch.excludeBrokers = body.excludeBrokers;
+      if (typeof body.excludeDevelopers === 'boolean') patch.excludeDevelopers = body.excludeDevelopers;
+      if (typeof body.verifiedOnly === 'boolean') patch.verifiedOnly = body.verifiedOnly;
+      const state = await updateSchedule(patch);
+      res.json(state);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تحديث إعدادات الجدولة.',
+      });
+    }
+  });
+
+  app.post('/api/schedule/run-now', async (_req: Request, res: Response) => {
+    try {
+      const state = await triggerScheduledRunNow();
+      res.json(state);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر تشغيل الفحص المجدول.',
+      });
+    }
+  });
+
+  const distPath = path.resolve(process.cwd(), 'dist');
+  const distIndexPath = path.join(distPath, 'index.html');
+  const useBuiltAssets =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.DISABLE_HMR === 'true' && fs.existsSync(distIndexPath));
+
+  if (!useBuiltAssets) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -299,16 +389,18 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req: Request, res: Response) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+      res.sendFile(distIndexPath);
     });
   }
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Shorouk Pulse server listening on http://0.0.0.0:${PORT}`);
-    void warmupStartpageSession();
+    setTimeout(() => {
+      void warmupStartpageSession();
+    }, 8_000);
+    void initScheduler();
   });
 }
 
