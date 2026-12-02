@@ -12,10 +12,73 @@ import type {
   ScrapeAttemptReport,
   ScrapeResponse,
   ScrapeSearchRequest,
+  TargetCityId,
   TargetWebsiteId,
   TriState,
 } from '../src/types/listing.ts';
 import { validatePublicHttpUrl } from './security.ts';
+
+type ConcreteCityId = Exclude<TargetCityId, 'all'>;
+
+const CITY_CONFIGS: Record<
+  ConcreteCityId,
+  {
+    label: string;
+    pfLocationId: string;
+    opensooqSlug: string;
+    queryTerm: string;
+    englishTerm: string;
+  }
+> = {
+  shorouk: {
+    label: 'مدينة الشروق',
+    pfLocationId: '10359',
+    opensooqSlug: 'مدينة-الشروق',
+    queryTerm: '"مدينة الشروق"',
+    englishTerm: '"El Shorouk"',
+  },
+  madinaty: {
+    label: 'مدينتي',
+    pfLocationId: '2944',
+    opensooqSlug: 'مدينتي',
+    queryTerm: '"مدينتي"',
+    englishTerm: '"Madinaty"',
+  },
+  new_heliopolis: {
+    label: 'هليوبوليس الجديدة',
+    pfLocationId: '20209',
+    opensooqSlug: 'هليوبوليس-الجديدة',
+    queryTerm: '"هليوبوليس الجديدة"',
+    englishTerm: '"New Heliopolis"',
+  },
+};
+
+const ALL_CONCRETE_CITIES: ConcreteCityId[] = ['shorouk', 'madinaty', 'new_heliopolis'];
+
+function resolveTargetCities(req: ScrapeSearchRequest): ConcreteCityId[] {
+  if (req.city === 'shorouk' || req.city === 'madinaty' || req.city === 'new_heliopolis') {
+    return [req.city];
+  }
+
+  const dist = (req.district || '').trim();
+  if (dist && dist !== 'الكل') {
+    if (/مدينت[يى]|بريفادو|پريڤادو|سيليا|\bB\d{1,2}\b|VG\d|madinaty|privado/i.test(dist)) {
+      return ['madinaty'];
+    }
+    if (/هليوبوليس|هيليوبوليس|طلال[ةه]|كورنيش\s*هليوبوليس|new\s*heliopolis/i.test(dist)) {
+      return ['new_heliopolis'];
+    }
+    if (
+      /شروق|البروج|الباتيو|وصال|ديفينا|معادي\s*فيو|مايان|كليوباترا|جرين\s*فالي|لايف\s*بارك|بانوراما|حي\s*النادي|حي\s*النخيل|المنطقة|إسكان\s*الشباب|اسكان\s*الشباب|المستثمر\s*الصغير|دار\s*مصر|سكن\s*مصر|جنة/i.test(
+        dist
+      )
+    ) {
+      return ['shorouk'];
+    }
+  }
+
+  return ALL_CONCRETE_CITIES;
+}
 
 const WEBSITE_DOMAINS: Record<Exclude<TargetWebsiteId, 'all'>, { domain: string; company: string }> = {
   dubizzle: { domain: 'dubizzle.com.eg', company: 'Dubizzle Egypt' },
@@ -708,55 +771,134 @@ function splitCopiedListingsText(rawText: string): string[] {
 
 function parseSingleTextBlock(
   text: string,
-  defaults: { company: string; url: string }
+  defaults: { company: string; url: string; defaultCity?: ConcreteCityId }
 ): PropertyListing {
   const normalized = text.replace(/[\u0660-\u0669]/g, (d) =>
     String(d.charCodeAt(0) - 0x0660)
   );
+  const lowerAll = `${normalized}\n${defaults.url}`.toLowerCase();
 
-  const areaDistricts = [
-    'الحي الأول', 'الحى الاول', 'حي اول شرق', 'الحي الأول شرق', 'المنطقة الأولى', 'المنطقه الاولى',
-    'الحي الثاني', 'الحى الثانى', 'المنطقة الثانية', 'المنطقه الثانيه',
-    'الحي الثالث', 'الحى الثالث', 'المنطقة الثالثة', 'المنطقه الثالثه',
-    'الحي الرابع', 'الحى الرابع', 'المنطقة الرابعة', 'المنطقه الرابعه',
-    'الحي الخامس', 'الحى الخامس', 'المنطقة الخامسة', 'المنطقه الخامسه',
-    'الحي السادس', 'الحى السادس', 'المنطقة السادسة', 'المنطقه السادسه',
-    'الحي السابع', 'الحى السابع', 'المنطقة السابعة', 'المنطقه السابعه',
-    'الحي الثامن', 'الحى الثامن', 'المنطقة الثامنة', 'المنطقه الثامنه',
-    'الحي التاسع', 'الحى التاسع', 'المنطقة التاسعة', 'المنطقه التاسعه',
-    'إسكان الشباب', 'اسكان الشباب', 'دار مصر', 'سكن مصر', 'جنة الشروق', 'جنة',
-    'البروج', 'Al Burouj', 'سوديك إيست', 'سوديك ايست', 'SODIC East',
-    'الباتيو 5 إيست', 'الباتيو 5 ايست', 'باتيو 5', 'الباتيو كازا', 'الباتيو برايم', 'الباتيو',
-    'ديفينا جاردنز', 'Divina Gardens', 'معادي فيو', 'Maadi View', 'الشروق سبرينجز', 'Shorouk Springs',
-    'وصال', 'Wesal', 'مايان الشروق', 'كليوباترا بالاس', 'جرين فالي', 'سراي',
-    'الشروق 2000', 'حي النادي', 'حى النادى', 'حي النخيل', 'حى النخيل', 'حي الريحان', 'حى الريحان',
-    'الحي العائلي', 'الحى العائلى', 'بانوراما الشروق', 'جولف سيتي', 'كمبوند ميريدا', 'ميريدا',
-    'لايف بارك', 'الأمن القومي', 'المنتزه', 'المستثمر الصغير', 'هليوبوليس الجديدة',
-    'توسعات الشروق', 'المستقبل', 'المركز الطبي', 'مدينة الشروق',
-  ];
-  let district = 'الشروق';
-  for (const d of areaDistricts) {
-    if (normalized.toLowerCase().includes(d.toLowerCase())) {
-      district = /شروق|shorouk/i.test(d) ? d : `${d} - الشروق`;
-      break;
-    }
-  }
-  const mojMatch = normalized.match(/المجاور[ةه]\s+(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|\d+)/);
-  if (mojMatch && !district.includes('المجاور')) {
-    district = district === 'الشروق' || district === 'مدينة الشروق'
-      ? `${mojMatch[0]} - الشروق`
-      : `${district} (${mojMatch[0]})`;
-  }
-  if (district === 'الشروق' && /el[\s-]*shorouk|shorouk/i.test(normalized)) {
-    district = 'مدينة الشروق';
-  }
-  const districtExplicit = normalized.match(/(?:المنطقة|الموقع|بـ|في)\s*[:\-]?\s*([^\n،.]{4,45})/);
+  let detectedCity: ConcreteCityId | null = defaults.defaultCity || null;
   if (
-    district === 'الشروق' &&
-    districtExplicit?.[1] &&
-    /شروق|حي|حى|كمبوند|دار مصر|سكن مصر|مجاورة/i.test(districtExplicit[1])
+    /مدينت[يى]|بريفادو|پريڤادو|privado|madinaty|%d9%85%d8%af%d9%8a%d9%86%d8%aa%d9%8a/i.test(
+      lowerAll
+    )
   ) {
-    district = districtExplicit[1].trim();
+    detectedCity = 'madinaty';
+  } else if (
+    /هليوبوليس\s*الجديد[ةه]|هيليوبوليس\s*الجديد[ةه]|new[\s-]*heliopolis|طلال[ةه]|talala|كورنيش\s*هليوبوليس|%d9%87%d9%84%d9%8a%d9%88%d8%a8%d9%88%d9%84%d9%8a%d8%b3/i.test(
+      lowerAll
+    )
+  ) {
+    detectedCity = 'new_heliopolis';
+  } else if (
+    /شروق|shorouk|البروج|al[\s-]*burouj|الباتيو|ديفينا\s*جاردنز|معادي\s*فيو|وصال|المستثمر\s*الصغير|اسكان\s*الشباب|إسكان\s*الشباب/i.test(
+      lowerAll
+    )
+  ) {
+    detectedCity = 'shorouk';
+  }
+
+  let district =
+    detectedCity === 'madinaty'
+      ? 'مدينتي'
+      : detectedCity === 'new_heliopolis'
+      ? 'هليوبوليس الجديدة'
+      : 'الشروق';
+
+  if (detectedCity === 'madinaty') {
+    const madinatyZones = [
+      'بريفادو', 'پريڤادو', 'Privado', 'سيليا', 'Celia',
+      'فيلات مدينتي', 'مدينتي B15', 'مدينتي B14', 'مدينتي B12', 'مدينتي B11', 'مدينتي B10',
+      'مدينتي B8', 'مدينتي B7', 'مدينتي B6', 'مدينتي B3', 'مدينتي B2', 'مدينتي B1',
+      'B15', 'B14', 'B12', 'B11', 'B10', 'B8', 'B7', 'B6', 'B3', 'B2', 'B1',
+      'VG5', 'VG4', 'VG3', 'VG2', 'VG1', 'مدينتي', 'مدينتى', 'Madinaty',
+    ];
+    for (const z of madinatyZones) {
+      const escaped = z.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const re = /^[A-Za-z0-9]+$/.test(z) ? new RegExp(`\\b${escaped}\\b`, 'i') : new RegExp(escaped, 'i');
+      if (re.test(normalized)) {
+        if (/مدينت[يى]|madinaty/i.test(z)) {
+          district = /madinaty/i.test(z) ? 'مدينتي' : z;
+        } else {
+          district = /^[a-z0-9]+$/i.test(z) ? `مدينتي ${z.toUpperCase()}` : `${z} - مدينتي`;
+        }
+        break;
+      }
+    }
+    const groupMatch = normalized.match(/(?:مجموعة|مجموعه|منطقة)\s*(\d{1,3})/);
+    if (groupMatch && !district.includes(groupMatch[1])) {
+      district = `${district} (مجموعة ${groupMatch[1]})`;
+    }
+  } else if (detectedCity === 'new_heliopolis') {
+    const heliopolisZones = [
+      'سوديك إيست', 'سوديك ايست', 'SODIC East',
+      'كمبوند طلالة', 'طلالة', 'طلاله', 'Talala',
+      'كورنيش هليوبوليس', 'جنة سيتي',
+      'الحي الأول', 'الحى الاول', 'الحي الثاني', 'الحى الثانى',
+      'الحي الثالث', 'الحى الثالث', 'الحي الرابع', 'الحى الرابع',
+      'الحي الخامس', 'الحى الخامس', 'الحي السادس', 'الحى السادس',
+      'الحي السابع', 'الحى السابع', 'الحي الثامن', 'الحى الثامن',
+      'هليوبوليس الجديدة', 'هيليوبوليس الجديدة', 'New Heliopolis',
+    ];
+    for (const z of heliopolisZones) {
+      if (normalized.toLowerCase().includes(z.toLowerCase())) {
+        district = /هليوبوليس|heliopolis/i.test(z)
+          ? /new\s*heliopolis|هيليوبوليس/i.test(z)
+            ? 'هليوبوليس الجديدة'
+            : z
+          : `${z} - هليوبوليس الجديدة`;
+        break;
+      }
+    }
+    const mojHelio = normalized.match(/المجاور[ةه]\s+(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|\d+)/);
+    if (mojHelio && !district.includes('المجاور')) {
+      district = `${district} (${mojHelio[0]})`;
+    }
+  } else {
+    const areaDistricts = [
+      'الحي الأول', 'الحى الاول', 'حي اول شرق', 'الحي الأول شرق', 'المنطقة الأولى', 'المنطقه الاولى',
+      'الحي الثاني', 'الحى الثانى', 'المنطقة الثانية', 'المنطقه الثانيه',
+      'الحي الثالث', 'الحى الثالث', 'المنطقة الثالثة', 'المنطقه الثالثه',
+      'الحي الرابع', 'الحى الرابع', 'المنطقة الرابعة', 'المنطقه الرابعه',
+      'الحي الخامس', 'الحى الخامس', 'المنطقة الخامسة', 'المنطقه الخامسه',
+      'الحي السادس', 'الحى السادس', 'المنطقة السادسة', 'المنطقه السادسه',
+      'الحي السابع', 'الحى السابع', 'المنطقة السابعة', 'المنطقه السابعه',
+      'الحي الثامن', 'الحى الثامن', 'المنطقة الثامنة', 'المنطقه الثامنه',
+      'الحي التاسع', 'الحى التاسع', 'المنطقة التاسعة', 'المنطقه التاسعه',
+      'إسكان الشباب', 'اسكان الشباب', 'دار مصر', 'سكن مصر', 'جنة الشروق', 'جنة',
+      'البروج', 'Al Burouj', 'سوديك إيست', 'سوديك ايست', 'SODIC East',
+      'الباتيو 5 إيست', 'الباتيو 5 ايست', 'باتيو 5', 'الباتيو كازا', 'الباتيو برايم', 'الباتيو',
+      'ديفينا جاردنز', 'Divina Gardens', 'معادي فيو', 'Maadi View', 'الشروق سبرينجز', 'Shorouk Springs',
+      'وصال', 'Wesal', 'مايان الشروق', 'كليوباترا بالاس', 'جرين فالي', 'سراي',
+      'الشروق 2000', 'حي النادي', 'حى النادى', 'حي النخيل', 'حى النخيل', 'حي الريحان', 'حى الريحان',
+      'الحي العائلي', 'الحى العائلى', 'بانوراما الشروق', 'جولف سيتي', 'كمبوند ميريدا', 'ميريدا',
+      'لايف بارك', 'الأمن القومي', 'المنتزه', 'المستثمر الصغير', 'هليوبوليس الجديدة',
+      'توسعات الشروق', 'المستقبل', 'المركز الطبي', 'مدينة الشروق',
+    ];
+    for (const d of areaDistricts) {
+      if (normalized.toLowerCase().includes(d.toLowerCase())) {
+        district = /شروق|shorouk|هليوبوليس/i.test(d) ? d : `${d} - الشروق`;
+        break;
+      }
+    }
+    const mojMatch = normalized.match(/المجاور[ةه]\s+(?:الأولى|الاولى|الثانية|الثالثة|الرابعة|الخامسة|السادسة|السابعة|الثامنة|\d+)/);
+    if (mojMatch && !district.includes('المجاور')) {
+      district = district === 'الشروق' || district === 'مدينة الشروق'
+        ? `${mojMatch[0]} - الشروق`
+        : `${district} (${mojMatch[0]})`;
+    }
+    if (district === 'الشروق' && /el[\s-]*shorouk|shorouk/i.test(normalized)) {
+      district = 'مدينة الشروق';
+    }
+    const districtExplicit = normalized.match(/(?:المنطقة|الموقع|بـ|في)\s*[:\-]?\s*([^\n،.]{4,45})/);
+    if (
+      district === 'الشروق' &&
+      districtExplicit?.[1] &&
+      /شروق|حي|حى|كمبوند|دار مصر|سكن مصر|مجاورة/i.test(districtExplicit[1])
+    ) {
+      district = districtExplicit[1].trim();
+    }
   }
 
   const dirMatch = normalized.match(
@@ -1390,12 +1532,19 @@ async function scrapePropertyFinderDirect(
 
   const excludeDevelopers = req.excludeDevelopers !== false;
   const excludeBrokers = req.excludeBrokers !== false;
+  const targetCities = resolveTargetCities(req);
 
   const kwParts: string[] = [];
   if (req.sellerFilter === 'owner') kwParts.push('المالك');
   else if (req.sellerFilter === 'resale') kwParts.push('ريسيل');
   if (req.district && req.district !== 'الكل') {
-    kwParts.push(req.district.replace(/^كمبوند\s+/, ''));
+    const cleanedDistrict = req.district
+      .replace(/^كمبوند\s+/, '')
+      .replace(/\s*-\s*(?:هليوبوليس الجديدة|مدينتي|الشروق)$/i, '')
+      .trim();
+    if (cleanedDistrict && !/^(?:مدينة الشروق|مدينتي|هليوبوليس الجديدة|هيليوبوليس الجديدة)$/i.test(cleanedDistrict)) {
+      kwParts.push(cleanedDistrict);
+    }
   }
   if (req.unitType === 'ارضي بجاردن') kwParts.push('جاردن');
   if (req.unitType === 'توين هاوس') kwParts.push('توين هاوس');
@@ -1418,8 +1567,8 @@ async function scrapePropertyFinderDirect(
   const verifiedParam = req.verifiedOnly ? '&vf=1' : '';
   const commercialCategory = req.unitType === 'تجاري / إداري' ? '3' : '1';
 
-  const buildUrl = (kw: string, pageNum: number) =>
-    `https://www.propertyfinder.eg/ar/search?c=${commercialCategory}&l=10359${typeParam}${completionParam}${verifiedParam}${
+  const buildUrl = (locationId: string, kw: string, pageNum: number) =>
+    `https://www.propertyfinder.eg/ar/search?c=${commercialCategory}&l=${locationId}${typeParam}${completionParam}${verifiedParam}${
       kw ? `&kw=${encodeURIComponent(kw)}` : ''
     }&ob=nd&page=${pageNum}`;
 
@@ -1447,81 +1596,123 @@ async function scrapePropertyFinderDirect(
     }
   };
 
-  // Probe the first page (trying keyword query first, falling back to full Shorouk feed if 0)
-  let activeKw = kwParts.join(' ');
-  let firstRes = await fetchPageProps(buildUrl(activeKw, startPage));
-  let fellBackToUnfiltered = false;
-
-  if (firstRes.props.length === 0 && activeKw !== '') {
-    activeKw = '';
-    firstRes = await fetchPageProps(buildUrl('', startPage));
-    fellBackToUnfiltered = true;
-  }
-
-  const availablePageCount = Math.min(firstRes.pageCount || 1, 100);
-  const lastPage = Math.min(startPage + maxPages - 1, availablePageCount, 100);
-  const totalPagesToFetch = Math.max(lastPage - startPage + 1, 1);
+  const perCityPages =
+    targetCities.length > 1 && maxPages > 1
+      ? Math.max(1, Math.ceil(maxPages / targetCities.length))
+      : maxPages;
 
   const seenPropertyKeys = new Set<string>();
-  const collectedProps: PfPropertyNode[] = [];
+  const cityBuckets: PfPropertyNode[][] = [];
+  let totalPagesBudget = 0;
+  let totalPagesDone = 0;
+  let primaryFinalUrl = buildUrl(CITY_CONFIGS[targetCities[0]].pfLocationId, kwParts.join(' '), startPage);
+  let usedUnfilteredFallback = false;
 
-  const addBatchProps = (props: PfPropertyNode[]) => {
-    for (const p of props) {
-      const key = String(p.share_url || p.details_path || p.title || '');
-      if (!key || seenPropertyKeys.has(key)) continue;
-      seenPropertyKeys.add(key);
-      collectedProps.push(p);
-    }
-  };
+  for (const cityId of targetCities) {
+    const cityCfg = CITY_CONFIGS[cityId];
+    let activeKw = kwParts.join(' ');
+    let firstRes = await fetchPageProps(buildUrl(cityCfg.pfLocationId, activeKw, startPage));
 
-  addBatchProps(firstRes.props);
-  onProgress?.({
-    currentPage: 1,
-    totalPages: totalPagesToFetch,
-    extractedCount: collectedProps.length,
-  });
-
-  // Fetch remaining pages in controlled batches of 4 concurrent requests
-  const remainingPages: number[] = [];
-  for (let p = startPage + 1; p <= lastPage; p += 1) {
-    remainingPages.push(p);
-  }
-
-  const CONCURRENCY = 4;
-  for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
-    if (collectedProps.length >= maxResults) break;
-    const chunk = remainingPages.slice(i, i + CONCURRENCY);
-    const batchResults = await Promise.all(
-      chunk.map((pageNum) => fetchPageProps(buildUrl(activeKw, pageNum)))
-    );
-
-    let batchAdded = 0;
-    for (const res of batchResults) {
-      const before = collectedProps.length;
-      addBatchProps(res.props);
-      batchAdded += collectedProps.length - before;
+    if (firstRes.props.length === 0 && activeKw !== '') {
+      activeKw = '';
+      firstRes = await fetchPageProps(buildUrl(cityCfg.pfLocationId, '', startPage));
+      usedUnfilteredFallback = true;
     }
 
-    const pagesDone = Math.min(1 + i + chunk.length, totalPagesToFetch);
+    if (cityId === targetCities[0]) {
+      primaryFinalUrl = firstRes.finalUrl;
+    }
+
+    const availablePageCount = Math.min(firstRes.pageCount || 1, 100);
+    const lastPage = Math.min(startPage + perCityPages - 1, availablePageCount, 100);
+    const cityTotalPages = Math.max(lastPage - startPage + 1, 1);
+    totalPagesBudget += cityTotalPages;
+
+    const cityProps: PfPropertyNode[] = [];
+    const addCityProps = (props: PfPropertyNode[]) => {
+      let addedCount = 0;
+      for (const p of props) {
+        const key = String(p.share_url || p.details_path || p.title || '');
+        if (!key || seenPropertyKeys.has(key)) continue;
+        seenPropertyKeys.add(key);
+        cityProps.push(p);
+        addedCount += 1;
+      }
+      return addedCount;
+    };
+
+    addCityProps(firstRes.props);
+    totalPagesDone += 1;
     onProgress?.({
-      currentPage: pagesDone,
-      totalPages: totalPagesToFetch,
-      extractedCount: collectedProps.length,
+      currentPage: totalPagesDone,
+      totalPages: Math.max(totalPagesBudget, targetCities.length),
+      extractedCount: cityBuckets.reduce((s, b) => s + b.length, 0) + cityProps.length,
     });
 
-    // Stop early if consecutive pages returned zero new properties
-    if (batchAdded === 0 && batchResults.every((r) => r.props.length === 0)) {
-      break;
+    const remainingPages: number[] = [];
+    for (let p = startPage + 1; p <= lastPage; p += 1) {
+      remainingPages.push(p);
     }
+
+    const perCityCap = Math.ceil(maxResults / targetCities.length) + 30;
+    const CONCURRENCY = 4;
+    for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
+      if (cityProps.length >= perCityCap) break;
+      const chunk = remainingPages.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.all(
+        chunk.map((pageNum) => fetchPageProps(buildUrl(cityCfg.pfLocationId, activeKw, pageNum)))
+      );
+
+      let batchAdded = 0;
+      for (const res of batchResults) {
+        batchAdded += addCityProps(res.props);
+      }
+
+      totalPagesDone += chunk.length;
+      onProgress?.({
+        currentPage: totalPagesDone,
+        totalPages: Math.max(totalPagesBudget, totalPagesDone),
+        extractedCount: cityBuckets.reduce((s, b) => s + b.length, 0) + cityProps.length,
+      });
+
+      if (batchAdded === 0 && batchResults.every((r) => r.props.length === 0)) {
+        break;
+      }
+    }
+
+    cityBuckets.push(cityProps);
+  }
+
+  // Round-robin interleave across cities so Madinaty, New Heliopolis, and Shorouk appear evenly
+  const collectedProps: PfPropertyNode[] = [];
+  if (cityBuckets.length > 1) {
+    let idx = 0;
+    while (true) {
+      let pushed = false;
+      for (const bucket of cityBuckets) {
+        if (idx < bucket.length) {
+          collectedProps.push(bucket[idx]);
+          pushed = true;
+        }
+      }
+      if (!pushed) break;
+      idx += 1;
+    }
+  } else if (cityBuckets[0]) {
+    collectedProps.push(...cityBuckets[0]);
   }
 
   let matchedProps = collectedProps;
 
-  // Apply local filtering if we fell back to the unfiltered El Shorouk feed
-  if (matchedProps.length > 0 && kwParts.length > 0 && fellBackToUnfiltered) {
+  // Apply local filtering if we fell back to an unfiltered city feed
+  if (matchedProps.length > 0 && kwParts.length > 0 && usedUnfilteredFallback) {
     const districtTokens =
       req.district && req.district !== 'الكل'
-        ? req.district.replace(/كمبوند|مدينة الشروق|الشروق/g, '').trim().split(/\s+/).filter(Boolean)
+        ? req.district
+            .replace(/كمبوند|مدينة الشروق|الشروق|مدينتي|هليوبوليس الجديدة|هيليوبوليس الجديدة/g, '')
+            .trim()
+            .split(/\s+/)
+            .filter(Boolean)
         : [];
     const locallyFiltered = matchedProps.filter((p) => {
       const hay = `${p.title || ''} ${p.description || ''} ${p.location?.full_name || ''}`;
@@ -1578,17 +1769,18 @@ async function scrapePropertyFinderDirect(
     title: prop.title || 'Property Finder',
     url:
       prop.share_url ||
-      (prop.details_path ? `https://www.propertyfinder.eg${prop.details_path}` : firstRes.finalUrl),
+      (prop.details_path ? `https://www.propertyfinder.eg${prop.details_path}` : primaryFinalUrl),
   }));
 
   const exclusionParts: string[] = [];
   if (excludedDevelopers > 0) exclusionParts.push(`استبعاد ${excludedDevelopers} وحدة مطور`);
   if (excludedBrokers > 0) exclusionParts.push(`استبعاد ${excludedBrokers} إعلان وسيط/شركة`);
   const exclusionSummary = exclusionParts.length > 0 ? ` (${exclusionParts.join(' · ')})` : '';
+  const citiesLabel = targetCities.map((c) => CITY_CONFIGS[c].label).join(' و');
 
   let warning: string | undefined;
   if (listings.length === 0 && excludeBrokers && excludedBrokers > 0) {
-    warning = `تم فحص ${totalInspected} إعلان في بروبرتي فايندر واستبعاد ${excludedBrokers} إعلان وسيط/شركة عقارية${
+    warning = `تم فحص ${totalInspected} إعلان في بروبرتي فايندر (${citiesLabel}) واستبعاد ${excludedBrokers} إعلان وسيط/شركة عقارية${
       excludedDevelopers > 0 ? ` و ${excludedDevelopers} وحدة مطور` : ''
     }. موقع بروبرتي فايندر يقتصر على شركات الوساطة العقارية المسجلة؛ لاستعراض وحدات ريسيل الكمبوندات الموثقة مع خطط السداد في بروبرتي فايندر أوقف خيار استبعاد الوسطاء (مع إبقاء استبعاد المطورين).`;
   }
@@ -1599,15 +1791,15 @@ async function scrapePropertyFinderDirect(
     warning,
     reports: [
       {
-        url: firstRes.finalUrl,
+        url: primaryFinalUrl,
         company: 'Property Finder',
         status: listings.length > 0 ? 'extracted' : 'blocked_or_partial',
         message:
           listings.length > 0
-            ? `تم قبول ${listings.length} وحدة من أصل ${totalInspected} مفحوصة عبر ${totalPagesToFetch} صفحة${exclusionSummary}`
+            ? `تم قبول ${listings.length} وحدة من ${citiesLabel} من أصل ${totalInspected} مفحوصة عبر ${totalPagesDone} صفحة${exclusionSummary}`
             : totalInspected > 0
-            ? `تم فحص ${totalInspected} وحدة ولم يتبقَ أي إعلان بعد التصفية${exclusionSummary}`
-            : 'لم يتم العثور على وحدات مطابقة في بروبرتي فايندر',
+            ? `تم فحص ${totalInspected} وحدة (${citiesLabel}) ولم يتبقَ أي إعلان بعد التصفية${exclusionSummary}`
+            : `لم يتم العثور على وحدات مطابقة في بروبرتي فايندر (${citiesLabel})`,
       },
     ],
   };
@@ -1686,6 +1878,7 @@ async function scrapeOpenSooqDirect(
 
   const excludeDevelopers = req.excludeDevelopers !== false;
   const excludeBrokers = req.excludeBrokers !== false;
+  const targetCities = resolveTargetCities(req);
 
   const isApartmentFlow =
     req.unitType === 'شقة' ||
@@ -1693,16 +1886,23 @@ async function scrapeOpenSooqDirect(
     req.unitType === 'دوبلكس' ||
     req.unitType === 'رووف';
   const categorySlug = isApartmentFlow ? 'شقق-للبيع' : 'عقارات-للبيع';
-  const basePath = `https://eg.opensooq.com/ar/${encodeURIComponent('القاهرة')}/${encodeURIComponent(
-    'مدينة-الشروق'
-  )}/${encodeURIComponent('عقارات')}/${encodeURIComponent(categorySlug)}`;
 
-  const buildUrl = (pageNum: number) => (pageNum <= 1 ? basePath : `${basePath}?page=${pageNum}`);
+  const buildCityBasePath = (cityId: ConcreteCityId) =>
+    `https://eg.opensooq.com/ar/${encodeURIComponent('القاهرة')}/${encodeURIComponent(
+      CITY_CONFIGS[cityId].opensooqSlug
+    )}/${encodeURIComponent('عقارات')}/${encodeURIComponent(categorySlug)}`;
+
+  const buildUrl = (basePath: string, pageNum: number) =>
+    pageNum <= 1 ? basePath : `${basePath}?page=${pageNum}`;
 
   const fetchOpenSooqPage = async (
+    basePath: string,
     pageNum: number
-  ): Promise<{ ok: boolean; items: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }> }> => {
-    const pageUrl = buildUrl(pageNum);
+  ): Promise<{
+    ok: boolean;
+    items: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }>;
+  }> => {
+    const pageUrl = buildUrl(basePath, pageNum);
     const fetched = await fetchSafePageContent(pageUrl);
     if (!fetched.ok || !fetched.html) {
       return { ok: false, items: [] };
@@ -1713,10 +1913,15 @@ async function scrapeOpenSooqDirect(
     const ldRaw = $('#serp-json-ld-0').html();
     if (ldRaw) {
       try {
-        const parsed = JSON.parse(ldRaw) as { '@graph'?: Array<{ '@type'?: unknown; itemListElement?: OpenSooqOfferNode[] }> };
+        const parsed = JSON.parse(ldRaw) as {
+          '@graph'?: Array<{ '@type'?: unknown; itemListElement?: OpenSooqOfferNode[] }>;
+        };
         const realList = (parsed['@graph'] || []).find((g) => {
           const t = g['@type'];
-          return (t === 'ItemList' || (Array.isArray(t) && t.includes('ItemList'))) && (g.itemListElement?.length || 0) > 5;
+          return (
+            (t === 'ItemList' || (Array.isArray(t) && t.includes('ItemList'))) &&
+            (g.itemListElement?.length || 0) > 5
+          );
         });
         for (const el of realList?.itemListElement || []) {
           const itemUrl = el.item?.itemOffered?.url?.trim();
@@ -1734,13 +1939,21 @@ async function scrapeOpenSooqDirect(
       }
     }
 
-    const items: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }> = [];
+    const items: Array<{
+      url: string;
+      title: string;
+      rawText: string;
+      price?: number;
+      verified: boolean;
+    }> = [];
     const seenOnPage = new Set<string>();
 
     $('a[href*="/search/"]').each((_, el) => {
       const href = ($(el).attr('href') || '').trim();
       if (!/\/search\/\d+/.test(href)) return;
-      const fullUrl = href.startsWith('http') ? href : `https://eg.opensooq.com${href.split('?')[0]}`;
+      const fullUrl = href.startsWith('http')
+        ? href
+        : `https://eg.opensooq.com${href.split('?')[0]}`;
       if (seenOnPage.has(fullUrl)) return;
       seenOnPage.add(fullUrl);
 
@@ -1771,60 +1984,116 @@ async function scrapeOpenSooqDirect(
     return { ok: true, items };
   };
 
-  const firstRes = await fetchOpenSooqPage(startPage);
-  if (!firstRes.ok) {
+  type OpenSooqCardWithCity = {
+    url: string;
+    title: string;
+    rawText: string;
+    price?: number;
+    verified: boolean;
+    cityId: ConcreteCityId;
+  };
+
+  const perCityPages =
+    targetCities.length > 1 && maxPages > 1
+      ? Math.max(1, Math.ceil(maxPages / targetCities.length))
+      : maxPages;
+
+  const seenUrls = new Set<string>();
+  const cityCardBuckets: OpenSooqCardWithCity[][] = [];
+  let anyDirectOk = false;
+  let totalPagesDone = 0;
+
+  for (const cityId of targetCities) {
+    const basePath = buildCityBasePath(cityId);
+    const firstRes = await fetchOpenSooqPage(basePath, startPage);
+    if (!firstRes.ok) {
+      continue;
+    }
+    anyDirectOk = true;
+
+    const lastPage = Math.min(startPage + perCityPages - 1, 100);
+    const cityCards: OpenSooqCardWithCity[] = [];
+    const pushCards = (
+      batch: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }>
+    ) => {
+      let addedHere = 0;
+      for (const c of batch) {
+        if (seenUrls.has(c.url)) continue;
+        seenUrls.add(c.url);
+        cityCards.push({ ...c, cityId });
+        addedHere += 1;
+      }
+      return addedHere;
+    };
+
+    pushCards(firstRes.items);
+    totalPagesDone += 1;
+    onProgress?.({
+      currentPage: totalPagesDone,
+      totalPages: Math.max(targetCities.length * perCityPages, totalPagesDone),
+      extractedCount: cityCardBuckets.reduce((s, b) => s + b.length, 0) + cityCards.length,
+    });
+
+    const remainingPages: number[] = [];
+    for (let p = startPage + 1; p <= lastPage; p += 1) {
+      remainingPages.push(p);
+    }
+
+    const perCityCap = Math.ceil(maxResults / targetCities.length) + 30;
+    const CONCURRENCY = 3;
+    for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
+      if (cityCards.length >= perCityCap) break;
+      const chunk = remainingPages.slice(i, i + CONCURRENCY);
+      const batchResults = await Promise.all(
+        chunk.map((p) => fetchOpenSooqPage(basePath, p))
+      );
+      let addedBatch = 0;
+      for (const res of batchResults) {
+        addedBatch += pushCards(res.items);
+      }
+      totalPagesDone += chunk.length;
+      onProgress?.({
+        currentPage: totalPagesDone,
+        totalPages: Math.max(targetCities.length * perCityPages, totalPagesDone),
+        extractedCount: cityCardBuckets.reduce((s, b) => s + b.length, 0) + cityCards.length,
+      });
+      if (addedBatch === 0) break;
+    }
+
+    cityCardBuckets.push(cityCards);
+  }
+
+  if (!anyDirectOk) {
     return { listings: [], reports: [], sources: [], directOk: false };
   }
 
-  const lastPage = Math.min(startPage + maxPages - 1, 100);
-  const totalPagesToFetch = Math.max(lastPage - startPage + 1, 1);
-
-  const seenUrls = new Set<string>();
-  const rawCards: Array<{ url: string; title: string; rawText: string; price?: number; verified: boolean }> = [];
-  const pushCards = (batch: typeof rawCards) => {
-    let addedHere = 0;
-    for (const c of batch) {
-      if (seenUrls.has(c.url)) continue;
-      seenUrls.add(c.url);
-      rawCards.push(c);
-      addedHere += 1;
+  // Round-robin interleave across cities
+  const rawCards: OpenSooqCardWithCity[] = [];
+  if (cityCardBuckets.length > 1) {
+    let idx = 0;
+    while (true) {
+      let pushed = false;
+      for (const bucket of cityCardBuckets) {
+        if (idx < bucket.length) {
+          rawCards.push(bucket[idx]);
+          pushed = true;
+        }
+      }
+      if (!pushed) break;
+      idx += 1;
     }
-    return addedHere;
-  };
-
-  pushCards(firstRes.items);
-  onProgress?.({
-    currentPage: 1,
-    totalPages: totalPagesToFetch,
-    extractedCount: rawCards.length,
-  });
-
-  const remainingPages: number[] = [];
-  for (let p = startPage + 1; p <= lastPage; p += 1) {
-    remainingPages.push(p);
-  }
-
-  const CONCURRENCY = 3;
-  for (let i = 0; i < remainingPages.length; i += CONCURRENCY) {
-    if (rawCards.length >= maxResults) break;
-    const chunk = remainingPages.slice(i, i + CONCURRENCY);
-    const batchResults = await Promise.all(chunk.map((p) => fetchOpenSooqPage(p)));
-    let addedBatch = 0;
-    for (const res of batchResults) {
-      addedBatch += pushCards(res.items);
-    }
-    const pagesDone = Math.min(1 + i + chunk.length, totalPagesToFetch);
-    onProgress?.({
-      currentPage: pagesDone,
-      totalPages: totalPagesToFetch,
-      extractedCount: rawCards.length,
-    });
-    if (addedBatch === 0) break;
+  } else if (cityCardBuckets[0]) {
+    rawCards.push(...cityCardBuckets[0]);
   }
 
   const districtTokens =
     req.district && req.district !== 'الكل'
-      ? req.district.replace(/كمبوند|مدينة الشروق|الشروق/g, '').trim().split(/\s+/).filter(Boolean)
+      ? req.district
+          .replace(/كمبوند|مدينة الشروق|الشروق|مدينتي|هليوبوليس الجديدة|هيليوبوليس الجديدة/g, '')
+          .replace(/[-–]/g, ' ')
+          .trim()
+          .split(/\s+/)
+          .filter(Boolean)
       : [];
   const customKw = req.customQuery?.trim().toLowerCase() || '';
 
@@ -1858,6 +2127,7 @@ async function scrapeOpenSooqDirect(
     const parsed = parseSingleTextBlock(card.rawText, {
       company: 'OpenSooq Egypt',
       url: card.url,
+      defaultCity: card.cityId,
     });
 
     if (card.price && card.price > 0) {
@@ -1914,6 +2184,7 @@ async function scrapeOpenSooqDirect(
   if (filtered.excludedDevelopers > 0) exclusionParts.push(`استبعاد ${filtered.excludedDevelopers} مطور`);
   if (filtered.excludedBrokers > 0) exclusionParts.push(`استبعاد ${filtered.excludedBrokers} وسيط/شركة`);
   const exclusionNote = exclusionParts.length > 0 ? ` (${exclusionParts.join(' · ')})` : '';
+  const citiesLabel = targetCities.map((c) => CITY_CONFIGS[c].label).join(' و');
 
   return {
     listings: filtered.accepted.slice(0, maxResults),
@@ -1921,13 +2192,13 @@ async function scrapeOpenSooqDirect(
     directOk: true,
     reports: [
       {
-        url: buildUrl(startPage),
+        url: buildUrl(buildCityBasePath(targetCities[0]), startPage),
         company: 'OpenSooq Egypt',
         status: filtered.accepted.length > 0 ? 'extracted' : 'blocked_or_partial',
         message:
           filtered.accepted.length > 0
-            ? `تم سحب ${filtered.accepted.length} وحدة مباشرة من السوق المفتوح بدون Gemini API${exclusionNote}`
-            : `تم فحص ${candidateListings.length} إعلان في السوق المفتوح ولم يتبقَ وحدات بعد التصفية${exclusionNote}`,
+            ? `تم سحب ${filtered.accepted.length} وحدة (${citiesLabel}) مباشرة من السوق المفتوح بدون Gemini API${exclusionNote}`
+            : `تم فحص ${candidateListings.length} إعلان في السوق المفتوح (${citiesLabel}) ولم يتبقَ وحدات بعد التصفية${exclusionNote}`,
       },
     ],
   };
@@ -2237,10 +2508,13 @@ async function fetchStartpageResultsPage(query: string, page: number): Promise<S
   return [];
 }
 
-function isRelevantShoroukSaleHit(
+let startpageCityRotationCursor = 0;
+
+function isRelevantCitySaleHit(
   hit: StartpageHit,
   expectedDomain: string,
-  requestedUnitType = 'الكل'
+  requestedUnitType = 'الكل',
+  targetCities: ConcreteCityId[] = ALL_CONCRETE_CITIES
 ): boolean {
   let host = '';
   let pathname = '';
@@ -2298,18 +2572,35 @@ function isRelevantShoroukSaleHit(
     return false;
   }
 
-  // Reject homonyms of "الشروق" in other cities (Nasr City, Ismailia, etc.) while accepting El Shorouk compounds incl. SODIC East / Al Burouj
+  const textForCityCheck = `${hit.title}\n${decodedUrl}\n${hit.snippet}`;
   const hasExplicitElShoroukCity =
     /(?:مدينة\s+الشروق|بمدينة\s+الشروق|بمدينه\s+الشروق|el[\s-]*shorouk|shorouk\s+city|البروج|al[\s-]*burouj|الباتيو\s*5|الباتيو\s*كازا|الباتيو\s*برايم|patio\s*5|ديفينا\s*جاردنز|divina\s*gardens|معادي\s*فيو|maadi\s*view|الشروق\s*سبرينجز|shorouk\s*springs|وصال|wesal|الشروق\s*2000|دار\s+مصر\s+الشروق|سكن\s+مصر\s+الشروق|جنة\s+الشروق|سوديك\s+إيست|سوديك\s+ايست|sodic\s+east|المستثمر\s+الصغير|اسكان\s+الشباب\s+الشروق|إسكان\s+الشباب\s+الشروق|جرين\s+فالي|مايان\s+الشروق|كليوباترا\s+بالاس|الجار\s+الشروق)/i.test(
-      `${hit.title}\n${decodedUrl}\n${hit.snippet}`
+      textForCityCheck
     );
+  const hasExplicitMadinaty =
+    /(?:مدينت[يى]|بمدينت[يى]|madinaty|بريفادو|پريڤادو|privado)/i.test(textForCityCheck);
+  const hasExplicitNewHeliopolis =
+    /(?:هليوبوليس\s*الجديد[ةه]|هيليوبوليس\s*الجديد[ةه]|new[\s-]*heliopolis|طلال[ةه]|talala|كورنيش\s*هليوبوليس)/i.test(
+      textForCityCheck
+    );
+
+  const matchesTargetCity =
+    (targetCities.includes('shorouk') && (hasExplicitElShoroukCity || /شروق|shorouk/i.test(textForCityCheck))) ||
+    (targetCities.includes('madinaty') && hasExplicitMadinaty) ||
+    (targetCities.includes('new_heliopolis') && hasExplicitNewHeliopolis);
 
   if (
     !hasExplicitElShoroukCity &&
-    /(?:مدينة\s+نصر|الإسماعيلية|الاسماعيلية|مساكن\s+الشروق|برج\s+الشروق|عمارات\s+الشروق\s+(?:ب)?مدينة\s+نصر|مدينه\s+بدر)/i.test(
+    !hasExplicitMadinaty &&
+    !hasExplicitNewHeliopolis &&
+    /(?:مدينة\s+نصر|الإسماعيلية|الاسماعيلية|مساكن\s+الشروق|برج\s+الشروق|عمارات\s+الشروق\s+(?:ب)?مدينة\s+نصر|مدينه\s+بدر|مصر\s+الجديدة)/i.test(
       `${hit.title}\n${hit.snippet}`
     )
   ) {
+    return false;
+  }
+
+  if (targetCities.length < 3 && !matchesTargetCity) {
     return false;
   }
 
@@ -2317,7 +2608,7 @@ function isRelevantShoroukSaleHit(
   if (expectedDomain === 'mourjan.com') {
     const isEgyptHost = host === 'eg.mourjan.com' || pathname.startsWith('/eg/');
     const isOtherCountry = /^\/(?:bh|sa|ae|kw|qa|om|jo|lb|ye|sy|iq|dz|ma|tn|sd)\b/.test(pathname);
-    if (isOtherCountry || (!isEgyptHost && !/(?:القاهرة|الشروق|مصر|01[0125]\d{8})/i.test(`${hit.title}\n${hit.snippet}`))) {
+    if (isOtherCountry || (!isEgyptHost && !/(?:القاهرة|الشروق|مدينتي|هليوبوليس|مصر|01[0125]\d{8})/i.test(`${hit.title}\n${hit.snippet}`))) {
       return false;
     }
   }
@@ -2342,12 +2633,23 @@ function isRelevantShoroukSaleHit(
 
 function buildStartpagePortalQueries(
   siteId: Exclude<TargetWebsiteId, 'all' | 'propertyfinder'>,
-  req: ScrapeSearchRequest
+  req: ScrapeSearchRequest,
+  targetCities: ConcreteCityId[]
 ): string[] {
+  const activeCity = targetCities[0] || 'shorouk';
+  const cityArClause =
+    targetCities.length === 1
+      ? CITY_CONFIGS[activeCity].queryTerm
+      : '("مدينة الشروق" OR "مدينتي" OR "هليوبوليس الجديدة")';
+  const cityEnClause =
+    targetCities.length === 1
+      ? CITY_CONFIGS[activeCity].englishTerm
+      : '("El Shorouk" OR "Madinaty" OR "New Heliopolis")';
+
   const district =
     req.district && req.district !== 'الكل'
-      ? `"${req.district.replace(/^كمبوند\s+/, '')}"`
-      : '"مدينة الشروق"';
+      ? `"${req.district.replace(/^كمبوند\s+/, '').replace(/\s*-\s*(?:هليوبوليس الجديدة|مدينتي|الشروق)$/i, '').trim()}"`
+      : cityArClause;
 
   const unitClause =
     req.unitType === 'شقة'
@@ -2381,7 +2683,7 @@ function buildStartpagePortalQueries(
           : 'للبيع';
       return [
         `site:dubizzle.com.eg/ad/ ${district} ${unitClause} ${sellerMod}${extra}`,
-        `site:dubizzle.com.eg/ad/ "الشروق" ("من المالك" OR "بدون وسيط" OR "مليون")${extra}`,
+        `site:dubizzle.com.eg/ad/ ${cityArClause} ("من المالك" OR "بدون وسيط" OR "مليون")${extra}`,
       ];
     }
     case 'aqarmap': {
@@ -2398,18 +2700,18 @@ function buildStartpagePortalQueries(
       }
       return [
         `site:aqarmap.com.eg/ar/listing/ ${district} ${unitClause} ${sellerMod}${extra}`.trim(),
-        `site:aqarmap.com.eg/ar/listing/ "مدينة الشروق" (شقة OR فيلا OR دوبلكس OR محل)${extra}`,
+        `site:aqarmap.com.eg/ar/listing/ ${cityArClause} (شقة OR فيلا OR دوبلكس OR محل)${extra}`,
       ];
     }
     case 'nawy': {
       const districtNawy =
         req.district && req.district !== 'الكل'
-          ? `"${req.district.replace(/^كمبوند\s+/, '')}"`
-          : '"الشروق"';
+          ? `"${req.district.replace(/^كمبوند\s+/, '').replace(/\s*-\s*(?:هليوبوليس الجديدة|مدينتي|الشروق)$/i, '').trim()}"`
+          : cityArClause;
       const resaleMod = req.sellerFilter === 'resale' ? 'ريسيل' : '(ريسيل OR للبيع)';
       return [
         `site:nawy.com/ar/compound/ property ${districtNawy} ${resaleMod}${extra}`,
-        `site:nawy.com/compound/ property "El Shorouk" resale${extra}`,
+        `site:nawy.com/compound/ property ${cityEnClause} resale${extra}`,
       ];
     }
     case 'bayut': {
@@ -2420,8 +2722,8 @@ function buildStartpagePortalQueries(
         ];
       }
       return [
-        `site:bayut.eg ("البروج" OR "سوديك إيست" OR "سوديك ايست") الشروق للبيع${extra}`,
-        `site:bayut.eg ${district} ${unitClause} للبيع${extra}`,
+        `site:bayut.eg ${cityArClause} ${unitClause} للبيع${extra}`,
+        `site:bayut.eg ("البروج" OR "بريفادو" OR "سوديك إيست" OR "طلالة") للبيع${extra}`,
       ];
     }
     case 'opensooq': {
@@ -2433,7 +2735,7 @@ function buildStartpagePortalQueries(
           : 'للبيع';
       return [
         `site:eg.opensooq.com ${district} ${unitClause} ${sellerMod}${extra}`,
-        `site:eg.opensooq.com "الشروق" (شقة OR فيلا OR دوبلكس OR أرض) للبيع${extra}`,
+        `site:eg.opensooq.com ${cityArClause} (شقة OR فيلا OR دوبلكس OR أرض) للبيع${extra}`,
       ];
     }
     case 'mourjan': {
@@ -2441,7 +2743,7 @@ function buildStartpagePortalQueries(
         req.sellerFilter === 'owner' ? '("من المالك" OR "بدون وسيط")' : 'للبيع';
       return [
         `site:eg.mourjan.com ${district} ${unitClause} ${sellerMod}${extra}`,
-        `site:mourjan.com/eg/ "الشروق" (شقة OR فيلا OR دوبلكس OR ارض) للبيع${extra}`,
+        `site:mourjan.com/eg/ ${cityArClause} (شقة OR فيلا OR دوبلكس OR ارض) للبيع${extra}`,
       ];
     }
     case 'facebook': {
@@ -2476,7 +2778,14 @@ async function scrapePortalViaStartpage(params: {
 }> {
   const { siteId, req, excludeBrokers, excludeDevelopers, maxPages, startPage } = params;
   const portalInfo = WEBSITE_DOMAINS[siteId];
-  const queries = buildStartpagePortalQueries(siteId, req);
+  const resolvedCities = resolveTargetCities(req);
+  // On 1-page scheduler ticks with all cities enabled, rotate Startpage city cleanly so every query is sharp
+  const queryCities =
+    resolvedCities.length > 1 && maxPages === 1
+      ? [resolvedCities[startpageCityRotationCursor++ % resolvedCities.length]]
+      : resolvedCities;
+
+  const queries = buildStartpagePortalQueries(siteId, req, queryCities);
   const pagesPerQuery = Math.min(Math.max(maxPages, 1), 4);
   const basePage = Math.min(Math.max(startPage, 1), 10);
 
@@ -2504,7 +2813,7 @@ async function scrapePortalViaStartpage(params: {
   }
 
   const relevantHits = rawHits.filter((h) =>
-    isRelevantShoroukSaleHit(h, portalInfo.domain, req.unitType || 'الكل')
+    isRelevantCitySaleHit(h, portalInfo.domain, req.unitType || 'الكل', resolvedCities)
   );
   const parsedListings: PropertyListing[] = [];
   const sources: Array<{ title: string; url: string }> = [];
@@ -3169,6 +3478,27 @@ function canonicalizeShoroukNeighborhood(rawArea: string): string {
   const s = (rawArea || '').trim();
   if (!s || s === 'غير محدد') return 'مدينة الشروق (عام)';
 
+  // 1. Madinaty zones & compounds
+  if (/مدينت[يى]|بريفادو|پريڤادو|privado|madinaty/i.test(s)) {
+    if (/بريفادو|پريڤادو|privado/i.test(s)) return 'بريفادو - مدينتي';
+    if (/سيليا|celia/i.test(s)) return 'سيليا - مدينتي';
+    const bMatch = s.match(/\b(B\d{1,2})\b/i);
+    if (bMatch) return `مدينتي ${bMatch[1].toUpperCase()}`;
+    const vgMatch = s.match(/\b(VG\d{1,2})\b/i);
+    if (vgMatch || /فيلات\s*مدينت[يى]/i.test(s)) return 'فيلات مدينتي';
+    return 'مدينتي (عام)';
+  }
+
+  // 2. New Heliopolis zones & compounds
+  if (/هليوبوليس\s*الجديد[ةه]|هيليوبوليس\s*الجديد[ةه]|new\s*heliopolis|طلال[ةه]|talala/i.test(s)) {
+    if (/سوديك|sodic/i.test(s)) return 'سوديك إيست - هليوبوليس الجديدة';
+    if (/طلال[ةه]|talala/i.test(s)) return 'كمبوند طلالة - هليوبوليس الجديدة';
+    if (/كورنيش/i.test(s)) return 'كورنيش هليوبوليس الجديدة';
+    const districtMatch = s.match(/الحي\s+(?:الأول|الاول|الثاني|الثالث|الرابع|الخامس|السادس|السابع|الثامن)/i);
+    if (districtMatch) return `${districtMatch[0]} - هليوبوليس الجديدة`;
+    return 'هليوبوليس الجديدة (عام)';
+  }
+
   const rules: Array<[RegExp, string]> = [
     [/البروج|al[\s-]*burouj/i, 'كمبوند البروج'],
     [/سوديك|sodic/i, 'سوديك إيست'],
@@ -3203,7 +3533,6 @@ function canonicalizeShoroukNeighborhood(rawArea: string): string {
     [/المنتزه/i, 'المنتزه - الشروق'],
     [/المستقبل/i, 'المستقبل - الشروق'],
     [/المركز\s*الطبي/i, 'المركز الطبي - الشروق'],
-    [/هليوبوليس\s*الجديدة|new\s*heliopolis/i, 'هليوبوليس الجديدة'],
   ];
 
   for (const [pattern, label] of rules) {
@@ -3227,7 +3556,8 @@ async function fetchAqarmapLiveGuide(): Promise<AqarmapLiveGuideCache> {
 
   const queries = [
     'site:aqarmap.com.eg "سعر المتر" "الشروق"',
-    'site:aqarmap.com.eg "عدد العقارات" "الشروق"',
+    'site:aqarmap.com.eg "سعر المتر" "مدينتي"',
+    'site:aqarmap.com.eg "سعر المتر" "هليوبوليس الجديدة"',
   ];
 
   const seenUrls = new Set<string>();
@@ -3247,7 +3577,7 @@ async function fetchAqarmapLiveGuide(): Promise<AqarmapLiveGuideCache> {
       if (!totalListingsHint) {
         const countMatch = text.match(/عدد\s+العقارات[^\d]{0,40}([\d,]{3,6})\s*(?:إعلان|اعلان|عقار|وحدة)/i);
         if (countMatch?.[1]) {
-          totalListingsHint = `${countMatch[1]} إعلان سكني وتجاري في الشروق (عقارماب)`;
+          totalListingsHint = `${countMatch[1]} إعلان سكني وتجاري (عقارماب)`;
         }
       }
 
@@ -3256,7 +3586,7 @@ async function fetchAqarmapLiveGuide(): Promise<AqarmapLiveGuideCache> {
       );
       if (ppmMatch?.[1]) {
         const areaMatch = text.match(
-          /(?:في|بـ|لـ)?\s*((?:الحي\s+[^\s،.]+(?:\s+[^\s،.]+)?|المنطقة\s+[^\s،.]+(?:\s*-\s*[^\s،.]+)?|كمبوند\s+[^\s،.]+|البروج|سوديك\s+إيست|إسكان\s+الشباب|مدينة\s+الشروق|الشروق))/i
+          /(?:في|بـ|لـ)?\s*((?:الحي\s+[^\s،.]+(?:\s+[^\s،.]+)?|المنطقة\s+[^\s،.]+(?:\s*-\s*[^\s،.]+)?|كمبوند\s+[^\s،.]+|البروج|سوديك\s+إيست|إسكان\s+الشباب|هليوبوليس\s+الجديدة|مدينتي|مدينة\s+الشروق|الشروق))/i
         );
         const category = /تجاري|محلات|محل/i.test(text)
           ? 'تجاري'

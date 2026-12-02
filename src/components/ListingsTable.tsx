@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Check, Search, Trash2, Eye, Plus, Phone, MessageCircle, BadgeCheck } from 'lucide-react';
-import { LISTING_COLUMNS, PropertyListing, PublisherStatus, TriState } from '../types/listing';
+import { LISTING_COLUMNS, PropertyListing, PublisherStatus, TargetCityId, TriState } from '../types/listing';
 
 interface ListingsTableProps {
   listings: PropertyListing[];
@@ -12,6 +12,24 @@ interface ListingsTableProps {
 }
 
 type SegmentFilter = 'all' | 'verified' | 'owner' | 'resale' | 'garden' | 'needs_sales';
+
+function detectListingCity(item: PropertyListing): Exclude<TargetCityId, 'all'> | 'other' {
+  const hay = `${item.المنطقة} ${item.ملحوظات} ${item.sourceUrl}`.toLowerCase();
+  if (/مدينت[يى]|بريفادو|پريڤادو|privado|madinaty|l=2944|%d9%85%d8%af%d9%8a%d9%86%d8%aa%d9%8a/i.test(hay)) {
+    return 'madinaty';
+  }
+  if (/هليوبوليس\s*الجديد[ةه]|هيليوبوليس\s*الجديد[ةه]|new[\s-]*heliopolis|طلال[ةه]|talala|l=20209|%d9%87%d9%84%d9%8a%d9%88%d8%a8%d9%88%d9%84%d9%8a%d8%b3/i.test(hay)) {
+    return 'new_heliopolis';
+  }
+  if (
+    /شروق|shorouk|البروج|burouj|الباتيو|patio|وصال|wesal|ديفينا|معادي\s*فيو|المستثمر\s*الصغير|اسكان\s*الشباب|إسكان\s*الشباب|l=10359/i.test(
+      hay
+    )
+  ) {
+    return 'shorouk';
+  }
+  return 'other';
+}
 
 function renderTriStateText(val: TriState) {
   if (val === 'نعم') {
@@ -106,11 +124,30 @@ export function ListingsTable({
 }: ListingsTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [segment, setSegment] = useState<SegmentFilter>('all');
+  const [cityFilter, setCityFilter] = useState<TargetCityId>('all');
   const [companyFilter, setCompanyFilter] = useState<string>('الكل');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [editingSalesId, setEditingSalesId] = useState<string | null>(null);
   const [editingSalesValue, setEditingSalesValue] = useState<string>('');
   const [copiedTsv, setCopiedTsv] = useState(false);
+
+  const cityFilters = useMemo(() => {
+    let shorouk = 0;
+    let madinaty = 0;
+    let newHeliopolis = 0;
+    for (const item of listings) {
+      const c = detectListingCity(item);
+      if (c === 'madinaty') madinaty += 1;
+      else if (c === 'new_heliopolis') newHeliopolis += 1;
+      else if (c === 'shorouk') shorouk += 1;
+    }
+    return [
+      { id: 'all' as TargetCityId, label: 'كل المدن', count: listings.length },
+      { id: 'shorouk' as TargetCityId, label: 'مدينة الشروق', count: shorouk },
+      { id: 'madinaty' as TargetCityId, label: 'مدينتي', count: madinaty },
+      { id: 'new_heliopolis' as TargetCityId, label: 'هليوبوليس الجديدة', count: newHeliopolis },
+    ];
+  }, [listings]);
 
   const websiteFilters = useMemo(() => {
     const countsByKey = new Map<string, number>();
@@ -165,6 +202,10 @@ export function ListingsTable({
       if (segment === 'garden' && !/جاردن|حديقة/.test(item.الدور)) return false;
       if (segment === 'needs_sales' && item['معلومات السيلز والعمولة'].trim() !== '') return false;
 
+      if (cityFilter !== 'all' && detectListingCity(item) !== cityFilter) {
+        return false;
+      }
+
       if (companyFilter !== 'الكل') {
         const company = (item.sourceCompany || '').trim();
         if (activeDef) {
@@ -190,7 +231,7 @@ export function ListingsTable({
         item.sourceCompany.toLowerCase().includes(q)
       );
     });
-  }, [listings, searchQuery, segment, companyFilter]);
+  }, [listings, searchQuery, segment, cityFilter, companyFilter]);
 
   const [currentPage, setCurrentPage] = useState<number>(1);
   const PAGE_SIZE = 50;
@@ -367,6 +408,38 @@ export function ListingsTable({
               <span>جلب عروض جديدة</span>
             </button>
           </div>
+        </div>
+
+        {/* Per-City Filter Bar */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+          <span className="text-xs font-semibold text-slate-600 ml-1 shrink-0">عرض حسب المدينة:</span>
+          {cityFilters.map((cityItem) => {
+            const active = cityFilter === cityItem.id;
+            return (
+              <button
+                key={cityItem.id}
+                type="button"
+                onClick={() => {
+                  setCityFilter(cityItem.id);
+                  setCurrentPage(1);
+                }}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'bg-slate-900 border-slate-900 text-white'
+                    : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                }`}
+              >
+                <span>{cityItem.label}</span>
+                <span
+                  className={`px-1.5 py-0.5 text-[11px] rounded tabular-nums ${
+                    active ? 'bg-slate-700 text-slate-100' : 'bg-white text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  {cityItem.count}
+                </span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Per-Website Filter Bar */}

@@ -68,6 +68,10 @@ async function startServer() {
 
   const parseSearchPayload = (body: Partial<ScrapeSearchRequest>): ScrapeSearchRequest => ({
     websites: Array.isArray(body.websites) && body.websites.length > 0 ? body.websites : ['dubizzle', 'aqarmap', 'propertyfinder'],
+    city:
+      body.city === 'shorouk' || body.city === 'madinaty' || body.city === 'new_heliopolis'
+        ? body.city
+        : 'all',
     sellerFilter: body.sellerFilter === 'owner' || body.sellerFilter === 'resale' ? body.sellerFilter : 'all',
     district: typeof body.district === 'string' ? body.district : 'الكل',
     unitType: typeof body.unitType === 'string' ? body.unitType : 'الكل',
@@ -347,6 +351,14 @@ async function startServer() {
       if (Array.isArray(body.websites)) {
         patch.websites = body.websites as import('./src/types/listing.ts').TargetWebsiteId[];
       }
+      if (
+        body.city === 'all' ||
+        body.city === 'shorouk' ||
+        body.city === 'madinaty' ||
+        body.city === 'new_heliopolis'
+      ) {
+        patch.city = body.city;
+      }
       if (body.sellerFilter === 'all' || body.sellerFilter === 'owner' || body.sellerFilter === 'resale') {
         patch.sellerFilter = body.sellerFilter;
       }
@@ -377,6 +389,12 @@ async function startServer() {
 
   const distPath = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
+
+  if (process.env.DISABLE_HMR === 'true' && !fs.existsSync(distIndexPath)) {
+    const { build } = await import('vite');
+    await build();
+  }
+
   const useBuiltAssets =
     process.env.NODE_ENV === 'production' ||
     (process.env.DISABLE_HMR === 'true' && fs.existsSync(distIndexPath));
@@ -384,7 +402,7 @@ async function startServer() {
   if (!useBuiltAssets) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, hmr: false, ws: false },
       appType: 'spa',
     });
     app.use(vite.middlewares);

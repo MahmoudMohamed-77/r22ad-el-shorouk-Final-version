@@ -79,6 +79,7 @@ async function executeScheduledRun(fullScan = false): Promise<void> {
     // 1. Scan page 1 for the freshest listings on the selected portals
     const firstPass = await scrapeShouroukAcrossWebsites({
       websites: tickWebsites,
+      city: currentConfig.city || 'all',
       sellerFilter: currentConfig.sellerFilter,
       district: currentConfig.district,
       unitType: currentConfig.unitType,
@@ -98,6 +99,7 @@ async function executeScheduledRun(fullScan = false): Promise<void> {
     if (addedTotal === 0) {
       const deeperPass = await scrapeShouroukAcrossWebsites({
         websites: tickWebsites,
+        city: currentConfig.city || 'all',
         sellerFilter: currentConfig.sellerFilter,
         district: currentConfig.district,
         unitType: currentConfig.unitType,

@@ -21,6 +21,7 @@ export const DEFAULT_SCHEDULE_CONFIG: ScrapeScheduleConfig = {
     'mourjan',
     'facebook',
   ],
+  city: 'all',
   sellerFilter: 'all',
   district: 'الكل',
   unitType: 'الكل',
@@ -193,6 +194,10 @@ export async function readScheduleConfig(): Promise<ScrapeScheduleConfig> {
     return {
       ...DEFAULT_SCHEDULE_CONFIG,
       ...parsed,
+      city:
+        parsed.city === 'shorouk' || parsed.city === 'madinaty' || parsed.city === 'new_heliopolis'
+          ? parsed.city
+          : 'all',
       intervalMinutes:
         typeof parsed.intervalMinutes === 'number' && parsed.intervalMinutes >= 1
           ? Math.min(Math.round(parsed.intervalMinutes), 1440)
@@ -212,6 +217,10 @@ export async function saveScheduleConfig(config: ScrapeScheduleConfig): Promise<
   const safe: ScrapeScheduleConfig = {
     ...DEFAULT_SCHEDULE_CONFIG,
     ...config,
+    city:
+      config.city === 'shorouk' || config.city === 'madinaty' || config.city === 'new_heliopolis'
+        ? config.city
+        : 'all',
     intervalMinutes:
       typeof config.intervalMinutes === 'number' && config.intervalMinutes >= 1
         ? Math.min(Math.round(config.intervalMinutes), 1440)

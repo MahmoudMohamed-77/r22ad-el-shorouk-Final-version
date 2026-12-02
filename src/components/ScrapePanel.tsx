@@ -1,6 +1,6 @@
 import { ChangeEvent, FormEvent, useEffect, useState } from 'react';
 import { ExternalLink, Globe, Link2, FileText, Loader2, AlertCircle, CheckCircle2, ShieldCheck, Upload, Clock, Play } from 'lucide-react';
-import { ScrapeAttemptReport, ScrapeResponse, ScrapeScheduleState, TargetWebsiteId } from '../types/listing';
+import { ScrapeAttemptReport, ScrapeResponse, ScrapeScheduleState, TargetCityId, TargetWebsiteId } from '../types/listing';
 
 interface ScrapePanelProps {
   mode: 'search' | 'url' | 'text';
@@ -45,15 +45,21 @@ const WEBSITE_CATEGORIES: Array<{
     ],
   },
   {
-    title: 'قنوات التواصل والمجتمعات المحلية (فرص ولقطة الشروق)',
+    title: 'قنوات التواصل والمجتمعات المحلية (فرص ولقطة شرق القاهرة)',
     items: [
-      { id: 'facebook', label: 'فيسبوك ومجموعات الشروق', domain: 'facebook.com' },
+      { id: 'facebook', label: 'فيسبوك والمجموعات العقارية', domain: 'facebook.com' },
     ],
   },
 ];
 
+const CITY_OPTIONS: Array<{ id: TargetCityId; label: string }> = [
+  { id: 'all', label: 'الكل (الشروق + مدينتي + هليوبوليس الجديدة)' },
+  { id: 'shorouk', label: 'مدينة الشروق' },
+  { id: 'madinaty', label: 'مدينتي' },
+  { id: 'new_heliopolis', label: 'هليوبوليس الجديدة' },
+];
+
 const SHOROUK_DISTRICTS = [
-  'الكل',
   'كمبوند البروج',
   'سوديك إيست',
   'الباتيو 5 إيست',
@@ -96,6 +102,51 @@ const SHOROUK_DISTRICTS = [
   'جنة الشروق',
 ];
 
+const MADINATY_DISTRICTS = [
+  'بريفادو مدينتي',
+  'مدينتي B1',
+  'مدينتي B2',
+  'مدينتي B3',
+  'مدينتي B6',
+  'مدينتي B7',
+  'مدينتي B8',
+  'مدينتي B10',
+  'مدينتي B11',
+  'مدينتي B12',
+  'مدينتي B14',
+  'مدينتي B15',
+  'فيلات مدينتي',
+  'سيليا',
+];
+
+const NEW_HELIOPOLIS_DISTRICTS = [
+  'سوديك إيست - هليوبوليس الجديدة',
+  'كمبوند طلالة - هليوبوليس الجديدة',
+  'كورنيش هليوبوليس الجديدة',
+  'الحي الأول - هليوبوليس الجديدة',
+  'الحي الثاني - هليوبوليس الجديدة',
+  'الحي الثالث - هليوبوليس الجديدة',
+  'الحي الرابع - هليوبوليس الجديدة',
+  'الحي الخامس - هليوبوليس الجديدة',
+  'الحي السادس - هليوبوليس الجديدة',
+  'الحي السابع - هليوبوليس الجديدة',
+  'الحي الثامن - هليوبوليس الجديدة',
+];
+
+const ALL_DISTRICTS = [
+  'الكل',
+  ...SHOROUK_DISTRICTS,
+  ...MADINATY_DISTRICTS,
+  ...NEW_HELIOPOLIS_DISTRICTS,
+];
+
+function getDistrictsForCity(city: TargetCityId): string[] {
+  if (city === 'shorouk') return ['الكل', ...SHOROUK_DISTRICTS];
+  if (city === 'madinaty') return ['الكل', ...MADINATY_DISTRICTS];
+  if (city === 'new_heliopolis') return ['الكل', ...NEW_HELIOPOLIS_DISTRICTS];
+  return ALL_DISTRICTS;
+}
+
 const UNIT_TYPES = [
   'الكل',
   'شقة',
@@ -133,6 +184,7 @@ export function ScrapePanel({
   const [selectedWebsites, setSelectedWebsites] = useState<Array<Exclude<TargetWebsiteId, 'all'>>>(
     ALL_ACTIVE_WEBSITES
   );
+  const [city, setCity] = useState<TargetCityId>('all');
   const [sellerFilter, setSellerFilter] = useState<'all' | 'owner' | 'resale'>('all');
   const [district, setDistrict] = useState<string>('الكل');
   const [unitType, setUnitType] = useState<string>('الكل');
@@ -143,9 +195,47 @@ export function ScrapePanel({
   const [excludeDevelopers, setExcludeDevelopers] = useState<boolean>(true);
   const [verifiedOnly, setVerifiedOnly] = useState<boolean>(false);
 
+  const availableDistricts = getDistrictsForCity(city);
+
   useEffect(() => {
-    if (!initialDistrict || initialDistrict === 'مدينة الشروق (عام)') return;
+    if (!initialDistrict) return;
+    if (initialDistrict === 'مدينة الشروق (عام)') {
+      setCity('shorouk');
+      setDistrict('الكل');
+      return;
+    }
+    if (initialDistrict === 'مدينتي (عام)') {
+      setCity('madinaty');
+      setDistrict('الكل');
+      return;
+    }
+    if (initialDistrict === 'هليوبوليس الجديدة (عام)') {
+      setCity('new_heliopolis');
+      setDistrict('الكل');
+      return;
+    }
+    if (MADINATY_DISTRICTS.some((d) => d === initialDistrict || initialDistrict.includes('مدينتي') || initialDistrict.includes('بريفادو'))) {
+      setCity('madinaty');
+      if (MADINATY_DISTRICTS.includes(initialDistrict)) {
+        setDistrict(initialDistrict);
+      } else {
+        setDistrict('الكل');
+        setCustomQuery(initialDistrict.replace(/\s*-\s*مدينتي/, '').trim());
+      }
+      return;
+    }
+    if (NEW_HELIOPOLIS_DISTRICTS.some((d) => d === initialDistrict || initialDistrict.includes('هليوبوليس'))) {
+      setCity('new_heliopolis');
+      if (NEW_HELIOPOLIS_DISTRICTS.includes(initialDistrict)) {
+        setDistrict(initialDistrict);
+      } else {
+        setDistrict('الكل');
+        setCustomQuery(initialDistrict.replace(/\s*-\s*هليوبوليس الجديدة/, '').trim());
+      }
+      return;
+    }
     if (SHOROUK_DISTRICTS.includes(initialDistrict)) {
+      setCity('shorouk');
       setDistrict(initialDistrict);
     } else {
       setDistrict('الكل');
@@ -242,6 +332,7 @@ export function ScrapePanel({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           websites: selectedWebsites.length > 0 ? selectedWebsites : ['all'],
+          city,
           sellerFilter,
           district,
           unitType,
@@ -435,10 +526,10 @@ export function ScrapePanel({
             <div className="border-b border-slate-200 pb-4">
               <div className="flex items-center gap-2.5 text-slate-900">
                 <Globe className="w-5 h-5 text-teal-700" aria-hidden="true" />
-                <h1 className="text-xl font-bold">جلب عروض الشروق من دوبيزل والمواقع العقارية</h1>
+                <h1 className="text-xl font-bold">جلب عروض الشروق ومدينتي وهليوبوليس الجديدة</h1>
               </div>
               <p className="mt-1.5 text-sm text-slate-600">
-                يبحث النظام في المواقع المحددة عن وحدات ريسيل ومن المالك مباشرة في مدينة الشروق، ويستخرج الحقول الـ 19 بدقة مع ترك غير المعلوم كـ «غير محدد» وترك خانة السيلز فارغة للتعبئة اليدوية.
+                يبحث النظام في المواقع المحددة عن وحدات ريسيل ومن المالك مباشرة في مدينة الشروق ومدينتي وهليوبوليس الجديدة، ويستخرج الحقول الـ 19 بدقة مع ترك غير المعلوم كـ «غير محدد» وترك خانة السيلز فارغة للتعبئة اليدوية.
               </p>
             </div>
 
@@ -525,7 +616,32 @@ export function ScrapePanel({
             </div>
 
             {/* Filters Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+              <div>
+                <label htmlFor="city-select" className="block text-sm font-medium text-slate-700 mb-1.5">
+                  المدينة المستهدفة
+                </label>
+                <select
+                  id="city-select"
+                  value={city}
+                  onChange={(e) => {
+                    const nextCity = e.target.value as TargetCityId;
+                    setCity(nextCity);
+                    const nextList = getDistrictsForCity(nextCity);
+                    if (!nextList.includes(district)) {
+                      setDistrict('الكل');
+                    }
+                  }}
+                  className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
+                >
+                  {CITY_OPTIONS.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               <div>
                 <label htmlFor="seller-filter" className="block text-sm font-medium text-slate-700 mb-1.5">
                   نوع الطرح
@@ -544,7 +660,7 @@ export function ScrapePanel({
 
               <div>
                 <label htmlFor="district-select" className="block text-sm font-medium text-slate-700 mb-1.5">
-                  المنطقة في الشروق
+                  المنطقة / الكمبوند
                 </label>
                 <select
                   id="district-select"
@@ -552,7 +668,7 @@ export function ScrapePanel({
                   onChange={(e) => setDistrict(e.target.value)}
                   className="w-full h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:border-teal-700"
                 >
-                  {SHOROUK_DISTRICTS.map((d) => (
+                  {availableDistricts.map((d) => (
                     <option key={d} value={d}>
                       {d}
                     </option>
@@ -592,7 +708,7 @@ export function ScrapePanel({
                     onChange={(e) =>
                       setMaxPages(Math.min(Math.max(Number(e.target.value) || 1, 1), 100))
                     }
-                    className="w-24 h-10 px-3 text-sm bg-white border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:border-teal-700"
+                    className="w-20 h-10 px-2.5 text-sm bg-white border border-slate-300 rounded-lg tabular-nums focus:outline-none focus:border-teal-700"
                   />
                   <div className="flex items-center gap-1 flex-wrap">
                     {[1, 10, 25, 50, 100].map((preset) => (
@@ -739,6 +855,7 @@ export function ScrapePanel({
                       void handleUpdateSchedule({
                         enabled: e.target.checked,
                         websites: selectedWebsites.length > 0 ? selectedWebsites : ['all'],
+                        city,
                         sellerFilter,
                         district,
                         unitType,
@@ -760,6 +877,7 @@ export function ScrapePanel({
                     void handleUpdateSchedule({
                       intervalMinutes: Number(e.target.value),
                       websites: selectedWebsites.length > 0 ? selectedWebsites : ['all'],
+                      city,
                       sellerFilter,
                       district,
                       unitType,

@@ -85,8 +85,11 @@ export type TargetWebsiteId =
   | 'olx'
   | 'all';
 
+export type TargetCityId = 'all' | 'shorouk' | 'madinaty' | 'new_heliopolis';
+
 export interface ScrapeSearchRequest {
   websites: TargetWebsiteId[];
+  city?: TargetCityId;
   sellerFilter: 'all' | 'owner' | 'resale';
   district: string;
   unitType: string;
@@ -163,6 +166,7 @@ export interface ScrapeScheduleConfig {
   enabled: boolean;
   intervalMinutes: number;
   websites: TargetWebsiteId[];
+  city?: TargetCityId;
   sellerFilter: 'all' | 'owner' | 'resale';
   district: string;
   unitType: string;

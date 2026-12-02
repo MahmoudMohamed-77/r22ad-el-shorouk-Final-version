@@ -70,10 +70,10 @@ export function PriceGuidePanel({ onSearchNeighborhood }: PriceGuidePanelProps) 
         <div>
           <div className="flex items-center gap-2.5 text-slate-900">
             <TrendingUp className="w-5 h-5 text-teal-700" aria-hidden="true" />
-            <h1 className="text-xl font-bold">دليل أسعار المتر في أحياء وكمبوندات الشروق</h1>
+            <h1 className="text-xl font-bold">دليل أسعار المتر في الشروق ومدينتي وهليوبوليس الجديدة</h1>
           </div>
           <p className="mt-1.5 text-sm text-slate-600">
-            متوسط سعر المتر المحسوب مباشرة من قاعدة الوحدات المجمعة ومؤشر عقارماب السكني والتجاري لمدينة الشروق.
+            متوسط سعر المتر المحسوب مباشرة من قاعدة الوحدات المجمعة ومؤشر عقارماب السكني والتجاري لمدن الشروق ومدينتي وهليوبوليس الجديدة.
           </p>
         </div>
 
@@ -97,7 +97,7 @@ export function PriceGuidePanel({ onSearchNeighborhood }: PriceGuidePanelProps) 
       {/* Summary Strip */}
       <div className="bg-white border border-slate-200 rounded-xl grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x sm:divide-x-reverse divide-slate-200">
         <div className="p-4">
-          <div className="text-xs font-medium text-slate-500">متوسط سعر المتر العام بالشروق</div>
+          <div className="text-xs font-medium text-slate-500">متوسط سعر المتر العام</div>
           <div className="mt-1 text-2xl font-bold text-teal-800 tabular-nums">
             {guide && guide.overallAvgPricePerMeter > 0
               ? `${guide.overallAvgPricePerMeter.toLocaleString('en-US')} ج.م/م²`
@@ -197,9 +197,9 @@ export function PriceGuidePanel({ onSearchNeighborhood }: PriceGuidePanelProps) 
       <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-3">
           <div>
-            <h2 className="text-sm font-bold text-slate-900">مؤشرات الأسعار المرجعية من عقارماب (الشروق)</h2>
+            <h2 className="text-sm font-bold text-slate-900">مؤشرات الأسعار المرجعية من عقارماب (الشروق ومدينتي وهليوبوليس الجديدة)</h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              تُجمع مباشرة من دليل أسعار عقارماب السكني والتجاري في مدينة الشروق.
+              تُجمع مباشرة من دليل أسعار عقارماب السكني والتجاري في الشروق ومدينتي وهليوبوليس الجديدة.
             </p>
           </div>
           <a
