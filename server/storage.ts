@@ -1,12 +1,26 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import type { PropertyListing, ScrapeScheduleConfig } from '../src/types/listing.ts';
+import type { PropertyListing, ScrapeScheduleConfig, SheetsSyncConfig } from '../src/types/listing.ts';
 import { appEvents } from './events.ts';
 import { resolveConfinedPath } from './security.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const LISTINGS_FILE = resolveConfinedPath(DATA_DIR, 'listings.json');
 const SCHEDULE_FILE = resolveConfinedPath(DATA_DIR, 'schedule.json');
+const SHEETS_CONFIG_FILE = resolveConfinedPath(DATA_DIR, 'sheets-config.json');
+
+export const DEFAULT_SHEETS_CONFIG: SheetsSyncConfig = {
+  spreadsheetId: '',
+  spreadsheetTitle: 'Shorouk_Data',
+  spreadsheetUrl: '',
+  autoSyncEnabled: false,
+  syncedListingIds: [],
+  ownerSyncedIds: [],
+  brokerSyncedIds: [],
+  doneSyncedIds: [],
+  lastSyncedAt: null,
+  salesFormUrls: {},
+};
 
 export const DEFAULT_SCHEDULE_CONFIG: ScrapeScheduleConfig = {
   enabled: true,
@@ -235,4 +249,78 @@ export async function saveScheduleConfig(config: ScrapeScheduleConfig): Promise<
     await fs.writeFile(SCHEDULE_FILE, JSON.stringify(safe, null, 2), 'utf8');
   });
   return safe;
+}
+
+export async function readSheetsConfig(): Promise<SheetsSyncConfig> {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  try {
+    const raw = await fs.readFile(SHEETS_CONFIG_FILE, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<SheetsSyncConfig>;
+    return {
+      ...DEFAULT_SHEETS_CONFIG,
+      ...parsed,
+      spreadsheetId: typeof parsed.spreadsheetId === 'string' ? parsed.spreadsheetId : '',
+      spreadsheetTitle: typeof parsed.spreadsheetTitle === 'string' ? parsed.spreadsheetTitle : 'Shorouk_Data',
+      spreadsheetUrl: typeof parsed.spreadsheetUrl === 'string' ? parsed.spreadsheetUrl : '',
+      autoSyncEnabled: Boolean(parsed.autoSyncEnabled),
+      syncedListingIds: Array.isArray(parsed.syncedListingIds) ? parsed.syncedListingIds.map(String) : [],
+      ownerSyncedIds: Array.isArray(parsed.ownerSyncedIds) ? parsed.ownerSyncedIds.map(String) : [],
+      brokerSyncedIds: Array.isArray(parsed.brokerSyncedIds) ? parsed.brokerSyncedIds.map(String) : [],
+      doneSyncedIds: Array.isArray(parsed.doneSyncedIds) ? parsed.doneSyncedIds.map(String) : [],
+      lastSyncedAt: typeof parsed.lastSyncedAt === 'string' ? parsed.lastSyncedAt : null,
+      salesFormUrls:
+        parsed.salesFormUrls && typeof parsed.salesFormUrls === 'object' && !Array.isArray(parsed.salesFormUrls)
+          ? Object.fromEntries(
+              Object.entries(parsed.salesFormUrls).map(([k, v]) => [String(k), typeof v === 'string' ? v.trim() : ''])
+            )
+          : {},
+    };
+  } catch {
+    await fs.writeFile(SHEETS_CONFIG_FILE, JSON.stringify(DEFAULT_SHEETS_CONFIG, null, 2), 'utf8');
+    return { ...DEFAULT_SHEETS_CONFIG };
+  }
+}
+
+export async function saveSheetsConfig(patch: Partial<SheetsSyncConfig>): Promise<SheetsSyncConfig> {
+  const current = await readSheetsConfig();
+  const dedupe = (arr: string[]) => Array.from(new Set(arr.filter(Boolean)));
+  const next: SheetsSyncConfig = {
+    ...current,
+    ...patch,
+    spreadsheetId:
+      typeof patch.spreadsheetId === 'string' ? patch.spreadsheetId.trim() : current.spreadsheetId,
+    spreadsheetTitle:
+      typeof patch.spreadsheetTitle === 'string' && patch.spreadsheetTitle.trim()
+        ? patch.spreadsheetTitle.trim()
+        : current.spreadsheetTitle,
+    spreadsheetUrl:
+      typeof patch.spreadsheetUrl === 'string' ? patch.spreadsheetUrl.trim() : current.spreadsheetUrl,
+    autoSyncEnabled:
+      typeof patch.autoSyncEnabled === 'boolean' ? patch.autoSyncEnabled : current.autoSyncEnabled,
+    syncedListingIds: Array.isArray(patch.syncedListingIds)
+      ? dedupe(patch.syncedListingIds.map(String))
+      : current.syncedListingIds,
+    ownerSyncedIds: Array.isArray(patch.ownerSyncedIds)
+      ? dedupe(patch.ownerSyncedIds.map(String))
+      : current.ownerSyncedIds,
+    brokerSyncedIds: Array.isArray(patch.brokerSyncedIds)
+      ? dedupe(patch.brokerSyncedIds.map(String))
+      : current.brokerSyncedIds,
+    doneSyncedIds: Array.isArray(patch.doneSyncedIds)
+      ? dedupe(patch.doneSyncedIds.map(String))
+      : current.doneSyncedIds,
+    lastSyncedAt:
+      patch.lastSyncedAt !== undefined ? patch.lastSyncedAt : current.lastSyncedAt,
+    salesFormUrls:
+      patch.salesFormUrls && typeof patch.salesFormUrls === 'object' && !Array.isArray(patch.salesFormUrls)
+        ? Object.fromEntries(
+            Object.entries(patch.salesFormUrls).map(([k, v]) => [String(k), typeof v === 'string' ? v.trim() : ''])
+          )
+        : current.salesFormUrls,
+  };
+  await enqueueWrite(async () => {
+    await fs.mkdir(DATA_DIR, { recursive: true });
+    await fs.writeFile(SHEETS_CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
+  });
+  return next;
 }

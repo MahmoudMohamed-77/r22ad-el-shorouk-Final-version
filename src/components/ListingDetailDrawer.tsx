@@ -4,9 +4,12 @@ import { LISTING_COLUMNS, PropertyListing, PublisherStatus, TriState } from '../
 
 interface ListingDetailDrawerProps {
   listing: PropertyListing | null;
+  activeSalesRep: string;
   onClose: () => void;
   onSave: (id: string, patch: Partial<PropertyListing>) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onClassifySalesRole: (listing: PropertyListing, role: 'owner' | 'broker' | '') => void;
+  onMarkSalesDone: (listing: PropertyListing, customNote?: string) => void;
 }
 
 function sanitizeHref(url: string): string | null {
@@ -46,15 +49,20 @@ function getWhatsappHref(listing: PropertyListing): string | null {
 
 export function ListingDetailDrawer({
   listing,
+  activeSalesRep,
   onClose,
   onSave,
   onDelete,
+  onClassifySalesRole,
+  onMarkSalesDone,
 }: ListingDetailDrawerProps) {
   const [formState, setFormState] = useState<PropertyListing | null>(listing);
   const [isSaving, setIsSaving] = useState(false);
+  const [doneCustomNote, setDoneCustomNote] = useState('');
 
   useEffect(() => {
     setFormState(listing);
+    setDoneCustomNote('');
   }, [listing]);
 
   if (!listing || !formState) return null;
@@ -169,6 +177,57 @@ export function ListingDetailDrawer({
             </div>
             {listing.verificationReason && (
               <p className="text-xs text-slate-600 leading-relaxed">{listing.verificationReason}</p>
+            )}
+          </div>
+
+          {/* Sales Workflow: Owner/Broker & Done -> Sales Landing */}
+          <div className="p-4 bg-teal-50/50 border border-teal-200 rounded-lg space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold text-slate-900">
+                  إجراء السيلز ({activeSalesRep})
+                </div>
+                <div className="text-[11px] text-slate-600">
+                  تصنيف Owner/Broker ينسخ الرقم والتفاصيل لشيت منفصل، وزر Done يرحّل لـ Sales Landing بملاحظة: الداتا مشتركة بنسبة 70% و (محمود وعبده 30%).
+                </div>
+              </div>
+              <select
+                aria-label="تصنيف Owner أو Broker"
+                value={formState.salesClassification || ''}
+                onChange={(e) => {
+                  const nextRole = e.target.value as 'owner' | 'broker' | '';
+                  setFormState({ ...formState, salesClassification: nextRole });
+                  onClassifySalesRole(listing, nextRole);
+                }}
+                className="h-8 px-2.5 text-xs font-semibold bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+              >
+                <option value="">اختر Owner أو Broker...</option>
+                <option value="owner">Owner (مالك)</option>
+                <option value="broker">Broker (وسيط)</option>
+              </select>
+            </div>
+
+            {listing.doneBySales ? (
+              <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-md text-xs font-semibold text-emerald-900">
+                تم تنفيذ Done بواسطة {listing.doneBySales} {listing.doneAt ? `(${listing.doneAt})` : ''}
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={doneCustomNote}
+                  onChange={(e) => setDoneCustomNote(e.target.value)}
+                  placeholder="ملاحظة إضافية عند الإغلاق (تُضاف مع الداتا مشتركة بنسبة 70% و محمود وعبده 30%)..."
+                  className="flex-1 min-w-[200px] h-8 px-2.5 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-teal-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => onMarkSalesDone(listing, doneCustomNote)}
+                  className="px-3.5 h-8 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors cursor-pointer shrink-0"
+                >
+                  تأكيد Done → Sales Landing
+                </button>
+              </div>
             )}
           </div>
 

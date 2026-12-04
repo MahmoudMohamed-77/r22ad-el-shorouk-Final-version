@@ -15,6 +15,8 @@ import {
   bulkDeleteListings,
   deleteListingById,
   readListings,
+  readSheetsConfig,
+  saveSheetsConfig,
   updateListingById,
 } from './server/storage.ts';
 import { appEvents, type AppRealtimeEvent } from './server/events.ts';
@@ -230,6 +232,9 @@ async function startServer() {
         'sellerType',
         'publisherStatus',
         'verificationReason',
+        'salesClassification',
+        'doneBySales',
+        'doneAt',
       ];
 
       const safePatch: Partial<PropertyListing> = {};
@@ -387,6 +392,84 @@ async function startServer() {
     }
   });
 
+  app.get('/api/sheets/config', async (_req: Request, res: Response) => {
+    try {
+      const config = await readSheetsConfig();
+      res.json(config);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر قراءة إعدادات Google Sheets.',
+      });
+    }
+  });
+
+  app.put('/api/sheets/config', async (req: Request, res: Response) => {
+    try {
+      const body = (req.body || {}) as Record<string, unknown>;
+      const patch: Partial<import('./src/types/listing.ts').SheetsSyncConfig> = {};
+      if (typeof body.spreadsheetId === 'string') {
+        const sid = body.spreadsheetId.trim();
+        if (sid && !/^[a-zA-Z0-9-_]{10,120}$/.test(sid)) {
+          res.status(400).json({ error: 'معرّف Google Sheet غير صالح.' });
+          return;
+        }
+        patch.spreadsheetId = sid;
+      }
+      if (typeof body.spreadsheetTitle === 'string') {
+        patch.spreadsheetTitle = body.spreadsheetTitle.trim().slice(0, 100);
+      }
+      if (typeof body.spreadsheetUrl === 'string') {
+        const rawUrl = body.spreadsheetUrl.trim();
+        if (rawUrl && !/^https:\/\/docs\.google\.com\/spreadsheets\//i.test(rawUrl)) {
+          res.status(400).json({ error: 'رابط Google Sheets غير صالح.' });
+          return;
+        }
+        patch.spreadsheetUrl = rawUrl;
+      }
+      if (typeof body.autoSyncEnabled === 'boolean') {
+        patch.autoSyncEnabled = body.autoSyncEnabled;
+      }
+      if (Array.isArray(body.syncedListingIds)) {
+        patch.syncedListingIds = body.syncedListingIds.map(String);
+      }
+      if (Array.isArray(body.ownerSyncedIds)) {
+        patch.ownerSyncedIds = body.ownerSyncedIds.map(String);
+      }
+      if (Array.isArray(body.brokerSyncedIds)) {
+        patch.brokerSyncedIds = body.brokerSyncedIds.map(String);
+      }
+      if (Array.isArray(body.doneSyncedIds)) {
+        patch.doneSyncedIds = body.doneSyncedIds.map(String);
+      }
+      if (typeof body.lastSyncedAt === 'string' || body.lastSyncedAt === null) {
+        patch.lastSyncedAt = body.lastSyncedAt;
+      }
+      if (body.salesFormUrls && typeof body.salesFormUrls === 'object' && !Array.isArray(body.salesFormUrls)) {
+        const cleanedForms: Record<string, string> = {};
+        for (const [repName, rawFormUrl] of Object.entries(body.salesFormUrls as Record<string, unknown>)) {
+          const urlVal = typeof rawFormUrl === 'string' ? rawFormUrl.trim() : '';
+          if (
+            urlVal &&
+            !/^https:\/\/(docs\.google\.com\/forms\/|forms\.gle\/)/i.test(urlVal)
+          ) {
+            res.status(400).json({
+              error: `رابط Google Form غير صالح للسيلز "${repName}". يجب أن يبدأ بـ https://docs.google.com/forms/ أو https://forms.gle/`,
+            });
+            return;
+          }
+          cleanedForms[repName] = urlVal;
+        }
+        patch.salesFormUrls = cleanedForms;
+      }
+      const next = await saveSheetsConfig(patch);
+      res.json(next);
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'تعذر حفظ إعدادات Google Sheets.',
+      });
+    }
+  });
+
   const distPath = path.resolve(process.cwd(), 'dist');
   const distIndexPath = path.join(distPath, 'index.html');
 
@@ -407,8 +490,18 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    app.use(express.static(distPath));
+    app.use(
+      express.static(distPath, {
+        index: false,
+        setHeaders: (res, filePath) => {
+          if (filePath.endsWith('.html')) {
+            res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+          }
+        },
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
       res.sendFile(distIndexPath);
     });
   }

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Check, Search, Trash2, Eye, Plus, Phone, MessageCircle, BadgeCheck } from 'lucide-react';
 import { LISTING_COLUMNS, PropertyListing, PublisherStatus, TargetCityId, TriState } from '../types/listing';
+import { SALES_TEAM } from '../services/googleSheets';
 
 interface ListingsTableProps {
   listings: PropertyListing[];
@@ -9,6 +10,11 @@ interface ListingsTableProps {
   onDeleteSelected: (ids: string[]) => Promise<void>;
   onSelectListing: (listing: PropertyListing) => void;
   onGoToScrape: () => void;
+  activeSalesRep: string;
+  onChangeActiveSalesRep: (name: string) => void;
+  onClassifySalesRole: (listing: PropertyListing, role: 'owner' | 'broker' | '') => void;
+  onMarkSalesDone: (listing: PropertyListing) => void;
+  sheetsConnected: boolean;
 }
 
 type SegmentFilter = 'all' | 'verified' | 'owner' | 'resale' | 'garden' | 'needs_sales';
@@ -121,6 +127,11 @@ export function ListingsTable({
   onDeleteSelected,
   onSelectListing,
   onGoToScrape,
+  activeSalesRep,
+  onChangeActiveSalesRep,
+  onClassifySalesRole,
+  onMarkSalesDone,
+  sheetsConnected,
 }: ListingsTableProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [segment, setSegment] = useState<SegmentFilter>('all');
@@ -473,6 +484,39 @@ export function ListingsTable({
             );
           })}
         </div>
+
+        {/* Active Sales Rep Bar */}
+        <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <label htmlFor="table-sales-rep" className="text-xs font-semibold text-slate-700">
+              السيلز النشط:
+            </label>
+            <select
+              id="table-sales-rep"
+              value={activeSalesRep}
+              onChange={(e) => onChangeActiveSalesRep(e.target.value)}
+              className="h-8 px-2.5 text-xs font-medium bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:bg-white focus:border-teal-700"
+            >
+              {SALES_TEAM.map((member) => (
+                <option key={member.name} value={member.name}>
+                  {member.phone ? `${member.name} (${member.phone})` : member.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] text-slate-500">
+              استخدم قائمة <strong>Owner / Broker</strong> لترحيل الرقم والتفاصيل لشيت الملاك أو الوسطاء، وزر <strong>Done</strong> للترحيل إلى <strong>Sales Landing</strong> بملاحظة <strong>الداتا مشتركة بنسبة 70% و (محمود وعبده 30%)</strong>.
+            </span>
+          </div>
+          <span
+            className={`text-[11px] font-semibold px-2.5 py-1 rounded-md border ${
+              sheetsConnected
+                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+          >
+            {sheetsConnected ? 'متصل بشيت Shorouk_Data' : 'ربط Sheets اختياري من التبويب العلوي'}
+          </span>
+        </div>
       </div>
 
       {/* Main High-Density Data Grid */}
@@ -524,6 +568,12 @@ export function ListingsTable({
                   </th>
                   <th className="py-2.5 px-3 whitespace-nowrap border-l border-slate-100 min-w-[120px]">
                     المصدر
+                  </th>
+                  <th className="py-2.5 px-3 whitespace-nowrap border-l border-slate-100 min-w-[130px]">
+                    Owner / Broker
+                  </th>
+                  <th className="py-2.5 px-3 whitespace-nowrap border-l border-slate-100 min-w-[145px]">
+                    Sales Landing
                   </th>
                   {LISTING_COLUMNS.map((col) => (
                     <th
@@ -596,6 +646,48 @@ export function ListingsTable({
                           <span className="inline-block px-2 py-0.5 text-[11px] font-medium bg-slate-100 text-slate-700 rounded border border-slate-200">
                             {sourceLabel}
                           </span>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2.5 border-l border-slate-100 whitespace-nowrap">
+                        <select
+                          aria-label={`تصنيف Owner أو Broker للوحدة ${item.المنطقة}`}
+                          value={item.salesClassification || ''}
+                          onChange={(e) =>
+                            onClassifySalesRole(
+                              item,
+                              e.target.value as 'owner' | 'broker' | ''
+                            )
+                          }
+                          className={`h-7 px-2 text-[11px] font-semibold rounded border focus:outline-none focus:border-teal-700 cursor-pointer ${
+                            item.salesClassification === 'owner'
+                              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+                              : item.salesClassification === 'broker'
+                                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                : 'bg-white border-slate-200 text-slate-700'
+                          }`}
+                        >
+                          <option value="">اختر تصنيف...</option>
+                          <option value="owner">Owner (مالك)</option>
+                          <option value="broker">Broker (وسيط)</option>
+                        </select>
+                      </td>
+                      <td className="py-1.5 px-2.5 border-l border-slate-100 whitespace-nowrap">
+                        {item.doneBySales ? (
+                          <span
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold bg-emerald-50 text-emerald-800 border border-emerald-200 rounded"
+                            title={item.doneAt || ''}
+                          >
+                            <Check className="w-3 h-3 shrink-0" aria-hidden="true" />
+                            <span>Done · {item.doneBySales}</span>
+                          </span>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onMarkSalesDone(item)}
+                            className="px-2.5 py-1 text-[11px] font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded transition-colors cursor-pointer"
+                          >
+                            Done → Sales Landing
+                          </button>
                         )}
                       </td>
 

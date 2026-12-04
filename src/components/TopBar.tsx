@@ -1,6 +1,6 @@
 import { Download } from 'lucide-react';
 
-export type ActiveTab = 'table' | 'search' | 'guide' | 'url' | 'text';
+export type ActiveTab = 'table' | 'search' | 'guide' | 'url' | 'text' | 'sheets';
 
 interface TopBarProps {
   activeTab: ActiveTab;
@@ -15,6 +15,7 @@ const NAV_ITEMS: Array<{ id: ActiveTab; label: string }> = [
   { id: 'guide', label: 'دليل أسعار المتر' },
   { id: 'url', label: 'استخراج من رابط' },
   { id: 'text', label: 'تحليل نص أو صفحة' },
+  { id: 'sheets', label: 'ربط Google Sheets' },
 ];
 
 export function TopBar({ activeTab, onSelectTab, onExportCsv, hasListings }: TopBarProps) {

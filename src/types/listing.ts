@@ -42,6 +42,9 @@ export interface PropertyListing {
   whatsappUrl?: string;
   isVerifiedListing?: boolean;
   unitCategory?: string;
+  salesClassification?: 'owner' | 'broker' | '';
+  doneBySales?: string;
+  doneAt?: string;
 }
 
 export const LISTING_COLUMNS: Array<{
@@ -185,3 +188,17 @@ export interface ScrapeScheduleState {
   totalAutoAdded: number;
   lastError: string | null;
 }
+
+export interface SheetsSyncConfig {
+  spreadsheetId: string;
+  spreadsheetTitle: string;
+  spreadsheetUrl: string;
+  autoSyncEnabled: boolean;
+  syncedListingIds: string[];
+  ownerSyncedIds: string[];
+  brokerSyncedIds: string[];
+  doneSyncedIds: string[];
+  lastSyncedAt: string | null;
+  salesFormUrls: Record<string, string>;
+}
+
