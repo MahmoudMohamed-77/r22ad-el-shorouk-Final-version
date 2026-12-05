@@ -425,6 +425,18 @@ export function inspectBrokerAndDeveloper(params: {
     };
   }
 
+  const longInstallmentMatch = combinedText.match(
+    /(?:قسط|تقسيط|اقساط|أقساط)\s*(?:على|علي|ع|لمدة|حتى)?\s*(?:1[0-5]|[89])\s*(?:سنة|سنه|سنوات|عام)/i
+  );
+  if (longInstallmentMatch && !hasExplicitResalePhrase && !hasExplicitOwnerPhrase) {
+    return {
+      isDeveloper: true,
+      isBroker: false,
+      status: 'developer',
+      reason: `تم رصد خطة سداد طويلة الأجل (${longInstallmentMatch[0].trim()}) مطابقة لطرح المطور دون إشارة لكونها ريسيل`,
+    };
+  }
+
   if (params.aiIsDeveloper === true) {
     return {
       isDeveloper: true,
@@ -773,7 +785,10 @@ function parseSingleTextBlock(
   text: string,
   defaults: { company: string; url: string; defaultCity?: ConcreteCityId }
 ): PropertyListing {
-  const normalized = text.replace(/[\u0660-\u0669]/g, (d) =>
+  const isFacebookSource =
+    defaults.company === 'Facebook' || /facebook\.com|fb\.com/i.test(defaults.url || '');
+  const sanitizedInput = isFacebookSource ? stripFacebookFeedNoise(text) : text;
+  const normalized = sanitizedInput.replace(/[\u0660-\u0669]/g, (d) =>
     String(d.charCodeAt(0) - 0x0660)
   );
   const lowerAll = `${normalized}\n${defaults.url}`.toLowerCase();
@@ -1820,9 +1835,19 @@ function filterExtractedListings(
   const rejectedReasons: string[] = [];
 
   for (const item of items) {
+    const isFb = item.sourceCompany === 'Facebook' || /facebook\.com|fb\.com/i.test(item.sourceUrl || '');
+    const cleanBody = (item.ملحوظات || '').replace(/\[المصدر:[^\]]*\]\s*$/g, '').trim();
+    if (isFb) {
+      const fbValid = isValidRealEstateBodyForFacebook(cleanBody, item.sourceUrl || '');
+      if (!fbValid.ok) {
+        rejectedReasons.push(fbValid.reason);
+        continue;
+      }
+    }
+
     const check = inspectBrokerAndDeveloper({
       title: item.المنطقة,
-      description: item.ملحوظات,
+      description: cleanBody,
       sellerName: item['اسم المالك'],
       company: item.sourceCompany,
     });
@@ -2510,6 +2535,91 @@ async function fetchStartpageResultsPage(query: string, page: number): Promise<S
 
 let startpageCityRotationCursor = 0;
 
+const REAL_ESTATE_UNIT_RE =
+  /(?:شقة|شقه|شقق|فيلا|فيلات|دوبلكس|دوبليكس|تاون\s*هاوس|توين\s*هاوس|بنتهاوس|رووف|روف|استوديو|ستوديو|أرض\s*للبيع|ارض\s*للبيع|قطعة\s*أرض|قطعه\s*ارض|محل\s*(?:تجاري|للبيع)|عيادة\s*(?:للبيع)?|مكتب\s*(?:إداري|اداري)|عمارة\s*(?:للبيع)?|عماره\s*(?:للبيع)?|عقار(?:ات)?|تمليك|ريسيل|\b(?:apartment|villa|duplex|townhouse|twin\s*house|penthouse|studio|property\s+for\s+sale|house\s+for\s+sale|land\s+for\s+sale)\b)/i;
+
+const NON_REAL_ESTATE_CATEGORY_OR_ITEM_RE =
+  /(?:\b(?:Pet\s*Beds?(?:\s*&\s*Bedding)?|Bedding|Pet\s*Supplies|Furniture|Home\s*Goods|Appliances|Electronics|Vehicles|Auto\s*Parts|Motorcycles|Bicycles|Apparel|Clothing|Shoes|Toys|Baby\s*&\s*Kids|Sporting\s*Goods|Books|Jewelry|Watches|Musical\s*Instruments|Arts\s*&\s*Crafts|Health\s*&\s*Beauty|Antiques|Office\s*Supplies|Garden\s*Supplies|Classifieds|Miscellaneous|Property\s*Rentals|Home\s*Rentals|for\s+sale\s*-\s*Used|Condition:\s*Used)\b|\s-\s*(?:Used|Free)\s*(?:-|EGP|\||$)|(?:^|[\s،.\-|"'()‎‏])(?:سرير(?:\s*اطفال|\s*أطفال|\s*خشب|\s*قماش)?|مرتب[ةه]|مراتب|دولاب|كومود|تسريح[ةه]|كنب[ةه]|انتريه|أنتريه|ركن[ةه]|ترابيز[ةه]|كراسي|كرسي|بارتيشن|استانلس|مكتب[ةه]\s*كونتر|كارسيت|كار\s*سيت|جراكو|حزام\s*[أا]مان|عربي[ةه]\s*اطفال|مرايا|نيش|بوفيه|جزام[ةه]|سفرة|صالون|انتيكات|شلال\s*رخام|ديكورات\s*منازل|حجر\s*وش\s*جبل|حجر\s*هاشمي|تركيب\s*رخام|مفروشات|بطاني[ةه]|لحاف|ملاي[ةه]|ستائر|سجاد[ةه]?|نجف|ثلاج[ةه]|غسال[ةه]|بوتاجاز|ديب\s*فريزر|موبايل|ايفون|آيفون|لابتوب|كمبيوتر|بلايستيشن|سيارة\s*للبيع|موتوسيكل|سكوتر|عجل[ةه]|دراج[ةه]|ملابس|فستان|حذاء|قط[ةه]|كلب|قماش|وظيفة|وظائف|مطلوب\s+(?:موظف|بنت|شاب|سائق))(?=$|[\s،.\-|"'()‎‏]))/i;
+
+const FOREIGN_CITY_RE =
+  /(?:\b(?:Giza|Alexandria|6th\s+of\s+October|October\s+City|Sheikh\s+Zayed|Nasr\s+City|Maadi|Zamalek|Dokki|Mohandessin|Haram|Faisal|Tanta|Mansoura|Damietta|Hurghada|Ain\s+Sokhna|North\s+Coast|Sahel|Badr\s+City|Obour|Rehab|New\s+Cairo|Tagamoa|Fifth\s+Settlement|Mokattam|Helwan|Shubra|10th\s+of\s+Ramadan)\b|(?:الجيزة|الجيزه|الإسكندرية|الاسكندرية|6\s*أكتوبر|6\s*اكتوبر|السادس\s*من\s*أكتوبر|الشيخ\s*زايد|مدينة\s*نصر|مدينه\s*نصر|المعادي|الزمالك|الدقي|المهندسين|الهرم|فيصل|طنطا|المنصورة|دمياط|الساحل\s*الشمالي|العين\s*السخنة|مدينة\s*بدر|مدينه\s*بدر|العبور|الرحاب|التجمع\s*الخامس|القاهرة\s*الجديدة|المقطم|حلوان|شبرا|العاشر\s*من\s*رمضان|الإسماعيلية|الاسماعيلية|مساكن\s*الشروق|برج\s*الشروق|مصر\s*الجديدة))/i;
+
+function stripFacebookFeedNoise(text: string): string {
+  const withoutMarketplaceCarousels = String(text || '')
+    .split(
+      /(?:\bSimilar items near you\b|\bMore from this seller\b|\bRelated items\b|\bPeople also viewed\b|\bToday's picks\b|إعلانات مشابهة|عناصر مشابهة)/i
+    )[0]
+    .replace(/\s*\.\.\.\s*for sale\s*-\s*Used\s*-\s*EGP.*$/i, '')
+    .trim();
+
+  const otherPostsParts = withoutMarketplaceCarousels.split(/(?:\bOther posts\b|منشورات أخرى)/i);
+  if (otherPostsParts.length > 1 && /(?:متر|م²|\d+\s*م\b|غرف|مليون|جنيه|ج\.م|01[0125]\d{8})/i.test(otherPostsParts[0])) {
+    return otherPostsParts[0].trim();
+  }
+  return withoutMarketplaceCarousels;
+}
+
+function checkTargetCityMatch(text: string, targetCities: ConcreteCityId[] = ALL_CONCRETE_CITIES): {
+  hasExplicitElShoroukCity: boolean;
+  hasExplicitMadinaty: boolean;
+  hasExplicitNewHeliopolis: boolean;
+  matchesTargetCity: boolean;
+} {
+  const hasExplicitElShoroukCity =
+    /(?:مدينة\s+الشروق|بمدينة\s+الشروق|بمدينه\s+الشروق|الشروق|el[\s-]*shorouk|shorouk\s+city|البروج|al[\s-]*burouj|الباتيو\s*5|الباتيو\s*كازا|الباتيو\s*برايم|patio\s*5|ديفينا\s*جاردنز|divina\s*gardens|معادي\s*فيو|maadi\s*view|الشروق\s*سبرينجز|shorouk\s*springs|وصال|wesal|الشروق\s*2000|دار\s+مصر\s+الشروق|سكن\s+مصر\s+الشروق|جنة\s+الشروق|سوديك\s+إيست|سوديك\s+ايست|sodic\s+east|المستثمر\s+الصغير|اسكان\s+الشباب\s+الشروق|إسكان\s+الشباب\s+الشروق|جرين\s+فالي|مايان\s+الشروق|كليوباترا\s+بالاس|الجار\s+الشروق)/i.test(
+      text
+    );
+  const hasExplicitMadinaty =
+    /(?:مدينت[يى]|بمدينت[يى]|madinaty|بريفادو|پريڤادو|privado|سيليا|celia|\b(?:B(?:1[0-5]|[123678])|VG[1-5])\b)/i.test(
+      text
+    );
+  const hasExplicitNewHeliopolis =
+    /(?:هليوبوليس\s*الجديد[ةه]|هيليوبوليس\s*الجديد[ةه]|new[\s-]*heliopolis|طلال[ةه]|talala|كورنيش\s*هليوبوليس)/i.test(
+      text
+    );
+
+  const matchesTargetCity =
+    (targetCities.includes('shorouk') && (hasExplicitElShoroukCity || /shorouk/i.test(text))) ||
+    (targetCities.includes('madinaty') && hasExplicitMadinaty) ||
+    (targetCities.includes('new_heliopolis') && hasExplicitNewHeliopolis);
+
+  return {
+    hasExplicitElShoroukCity,
+    hasExplicitMadinaty,
+    hasExplicitNewHeliopolis,
+    matchesTargetCity,
+  };
+}
+
+function isValidRealEstateBodyForFacebook(bodyText: string, sourceUrl = ''): { ok: boolean; reason: string } {
+  const cleaned = stripFacebookFeedNoise(bodyText);
+  const headline = cleaned.split(/\r?\n|\s*\|\s*Facebook/i)[0] || cleaned.slice(0, 140);
+  if (NON_REAL_ESTATE_CATEGORY_OR_ITEM_RE.test(cleaned) || NON_REAL_ESTATE_CATEGORY_OR_ITEM_RE.test(headline)) {
+    return { ok: false, reason: 'تم استبعاد إعلان فيسبوك غير عقاري أو خاص بالإيجار/الأثاث/الديكور' };
+  }
+  const isMarketplaceItem = /\/marketplace\//i.test(sourceUrl) || /Facebook\s*Marketplace/i.test(bodyText);
+  if (isMarketplaceItem) {
+    const leadTitle = headline.split(/\s*\.\.\.\s*/)[0].trim();
+    if (leadTitle.length >= 12 && !REAL_ESTATE_UNIT_RE.test(leadTitle)) {
+      return { ok: false, reason: 'تم استبعاد إعلان Facebook Marketplace لأن عنوانه الرئيسي لا يخص عقاراً للبيع' };
+    }
+  }
+  if (!REAL_ESTATE_UNIT_RE.test(cleaned)) {
+    return { ok: false, reason: 'تم استبعاد منشور فيسبوك لا يصف وحدة عقارية للبيع' };
+  }
+  const cityInfo = checkTargetCityMatch(`${cleaned}\n${sourceUrl}`, ALL_CONCRETE_CITIES);
+  if (!cityInfo.matchesTargetCity) {
+    return { ok: false, reason: 'تم استبعاد إعلان فيسبوك خارج نطاق الشروق ومدينتي وهليوبوليس الجديدة' };
+  }
+  if (
+    FOREIGN_CITY_RE.test(headline) &&
+    !checkTargetCityMatch(headline, ALL_CONCRETE_CITIES).matchesTargetCity
+  ) {
+    return { ok: false, reason: 'تم استبعاد إعلان فيسبوك تابع لمدينة أخرى خارج النطاق المستهدف' };
+  }
+  return { ok: true, reason: '' };
+}
+
 function isRelevantCitySaleHit(
   hit: StartpageHit,
   expectedDomain: string,
@@ -2532,8 +2642,11 @@ function isRelevantCitySaleHit(
     return false;
   }
 
+  const isFacebook = expectedDomain === 'facebook.com';
+  const effectiveSnippet = isFacebook ? stripFacebookFeedNoise(hit.snippet) : hit.snippet;
+  const titleWithoutBrand = hit.title.replace(/\s*\|\s*Facebook(?:\s*Marketplace)?\s*$/i, '').trim();
   const titleLower = hit.title.toLowerCase();
-  const combined = `${hit.title}\n${hit.snippet}\n${decodedUrl}`;
+  const combined = `${hit.title}\n${effectiveSnippet}\n${decodedUrl}`;
 
   // Reject rental pages/ads when not clearly a sale ad
   if (
@@ -2545,13 +2658,15 @@ function isRelevantCitySaleHit(
     return false;
   }
   if (
-    /(?:للإيجار|للايجار|إيجار\s+(?:شهري|سنوي|جديد)|مفروش\s+للإيجار|\bfor\s+rent\b)/i.test(hit.title) &&
+    /(?:للإيجار|للايجار|إيجار\s+(?:شهري|سنوي|جديد)|مفروش\s+للإيجار|\bfor\s+rent\b|Property\s*Rentals|Home\s*Rentals)/i.test(
+      hit.title
+    ) &&
     !/(?:للبيع|تمليك|ريسيل|\bfor\s+sale\b)/i.test(hit.title)
   ) {
     return false;
   }
 
-  // Reject job/vehicle spam
+  // Reject job/vehicle/non-real-estate spam
   if (/(?:مطلوب\s+(?:بنت|موظفة|موظف|شاب|سائق|للعمل)|فرصة\s+عمل|وظائف)/i.test(combined)) {
     return false;
   }
@@ -2572,30 +2687,19 @@ function isRelevantCitySaleHit(
     return false;
   }
 
-  const textForCityCheck = `${hit.title}\n${decodedUrl}\n${hit.snippet}`;
-  const hasExplicitElShoroukCity =
-    /(?:مدينة\s+الشروق|بمدينة\s+الشروق|بمدينه\s+الشروق|el[\s-]*shorouk|shorouk\s+city|البروج|al[\s-]*burouj|الباتيو\s*5|الباتيو\s*كازا|الباتيو\s*برايم|patio\s*5|ديفينا\s*جاردنز|divina\s*gardens|معادي\s*فيو|maadi\s*view|الشروق\s*سبرينجز|shorouk\s*springs|وصال|wesal|الشروق\s*2000|دار\s+مصر\s+الشروق|سكن\s+مصر\s+الشروق|جنة\s+الشروق|سوديك\s+إيست|سوديك\s+ايست|sodic\s+east|المستثمر\s+الصغير|اسكان\s+الشباب\s+الشروق|إسكان\s+الشباب\s+الشروق|جرين\s+فالي|مايان\s+الشروق|كليوباترا\s+بالاس|الجار\s+الشروق)/i.test(
-      textForCityCheck
-    );
-  const hasExplicitMadinaty =
-    /(?:مدينت[يى]|بمدينت[يى]|madinaty|بريفادو|پريڤادو|privado)/i.test(textForCityCheck);
-  const hasExplicitNewHeliopolis =
-    /(?:هليوبوليس\s*الجديد[ةه]|هيليوبوليس\s*الجديد[ةه]|new[\s-]*heliopolis|طلال[ةه]|talala|كورنيش\s*هليوبوليس)/i.test(
-      textForCityCheck
-    );
-
-  const matchesTargetCity =
-    (targetCities.includes('shorouk') && (hasExplicitElShoroukCity || /شروق|shorouk/i.test(textForCityCheck))) ||
-    (targetCities.includes('madinaty') && hasExplicitMadinaty) ||
-    (targetCities.includes('new_heliopolis') && hasExplicitNewHeliopolis);
+  const textForCityCheck = `${hit.title}\n${decodedUrl}\n${effectiveSnippet}`;
+  const {
+    hasExplicitElShoroukCity,
+    hasExplicitMadinaty,
+    hasExplicitNewHeliopolis,
+    matchesTargetCity,
+  } = checkTargetCityMatch(textForCityCheck, targetCities);
 
   if (
     !hasExplicitElShoroukCity &&
     !hasExplicitMadinaty &&
     !hasExplicitNewHeliopolis &&
-    /(?:مدينة\s+نصر|الإسماعيلية|الاسماعيلية|مساكن\s+الشروق|برج\s+الشروق|عمارات\s+الشروق\s+(?:ب)?مدينة\s+نصر|مدينه\s+بدر|مصر\s+الجديدة)/i.test(
-      `${hit.title}\n${hit.snippet}`
-    )
+    FOREIGN_CITY_RE.test(`${hit.title}\n${effectiveSnippet}`)
   ) {
     return false;
   }
@@ -2613,13 +2717,50 @@ function isRelevantCitySaleHit(
     }
   }
 
-  // For Facebook, ensure the result looks like an actual listing post/marketplace item with unit specs/price/contact rather than a bare group homepage
-  if (expectedDomain === 'facebook.com') {
+  // For Facebook, strictly verify it is a genuine real-estate unit FOR SALE in Shorouk/Madinaty/New Heliopolis
+  // (never pet beds, furniture, decor, rentals, other cities, or suggested sidebar items)
+  if (isFacebook) {
+    if (!matchesTargetCity) {
+      return false;
+    }
+
+    if (NON_REAL_ESTATE_CATEGORY_OR_ITEM_RE.test(hit.title) || NON_REAL_ESTATE_CATEGORY_OR_ITEM_RE.test(effectiveSnippet)) {
+      return false;
+    }
+
+    const isMarketplaceUrl = pathname.includes('/marketplace/');
     const isSpecificPostUrl = /(?:\/posts\/|\/permalink\/|\/marketplace\/item\/|story\.php|pfbid)/i.test(pathname + hit.url);
+
+    if (isMarketplaceUrl) {
+      // Marketplace item pages embed "Similar items" in the snippet, so the item TITLE itself must be real estate
+      if (!REAL_ESTATE_UNIT_RE.test(titleWithoutBrand)) {
+        return false;
+      }
+      if (
+        FOREIGN_CITY_RE.test(titleWithoutBrand) &&
+        !checkTargetCityMatch(titleWithoutBrand, targetCities).matchesTargetCity
+      ) {
+        return false;
+      }
+    } else {
+      if (!isSpecificPostUrl) {
+        return false;
+      }
+      if (!REAL_ESTATE_UNIT_RE.test(`${titleWithoutBrand}\n${effectiveSnippet}`)) {
+        return false;
+      }
+      if (
+        FOREIGN_CITY_RE.test(titleWithoutBrand) &&
+        !checkTargetCityMatch(titleWithoutBrand, targetCities).matchesTargetCity
+      ) {
+        return false;
+      }
+    }
+
     const hasUnitSpecs = /(?:متر|م²|\d+\s*م\b|مليون|جنيه|ج\.م|01[0125]\d{8}|الدور|تشطيب|غرف)/i.test(
-      `${hit.title}\n${hit.snippet}`
+      `${titleWithoutBrand}\n${effectiveSnippet}`
     );
-    if (!hasUnitSpecs || (!isSpecificPostUrl && !/(?:\d{2,4}\s*(?:متر|م²|م\b)|01[0125]\d{8}|\d+\s*(?:مليون|ألف|الف))/.test(`${hit.title}\n${hit.snippet}`))) {
+    if (!hasUnitSpecs) {
       return false;
     }
   }
@@ -2751,11 +2892,11 @@ function buildStartpagePortalQueries(
         req.sellerFilter === 'owner'
           ? '("من المالك" OR "بدون وسيط")'
           : req.sellerFilter === 'resale'
-          ? '(ريسيل OR لقطة OR للبيع)'
+          ? '(ريسيل OR "إعادة بيع" OR "من المالك" OR للبيع)'
           : '(للبيع OR ريسيل OR "من المالك")';
       return [
-        `site:facebook.com/groups/ "posts" ${district} ${unitClause} ${sellerMod}${extra}`,
-        `site:facebook.com/marketplace/item/ ${district} ${unitClause} للبيع${extra}`,
+        `site:facebook.com/groups/ "posts" ${district} ${unitClause} ${sellerMod} (متر OR مليون OR ج.م OR جنيه)${extra}`,
+        `site:facebook.com/marketplace/item/ ${district} ("Property for sale" OR "شقة للبيع" OR "شقه للبيع" OR "فيلا للبيع" OR "دوبلكس للبيع") -Rentals -"Pet Beds" -"Used"${extra}`,
       ];
     }
   }
@@ -2820,9 +2961,10 @@ async function scrapePortalViaStartpage(params: {
 
   for (const hit of relevantHits) {
     sources.push({ title: hit.title || portalInfo.company, url: hit.url });
-    const cleanSnippet = hit.snippet
+    const rawCleanSnippet = hit.snippet
       .replace(/^(?:\d{1,2}\s+(?:hours?|days?|months?)\s+ago|\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|قبل\s+[^\n.]{2,25})\s*\.\.\.\s*/i, '')
       .trim();
+    const cleanSnippet = siteId === 'facebook' ? stripFacebookFeedNoise(rawCleanSnippet) : rawCleanSnippet;
 
     // Bayut category snippets sometimes pack multiple units separated by ";"
     const semiSegments = cleanSnippet.split(/\s*;\s*/).filter((s) => /\d{3,}/.test(s));
@@ -2841,7 +2983,8 @@ async function scrapePortalViaStartpage(params: {
 
     // Isolate the primary listing description before Dubizzle's "related ads" footer if present
     const mainSnippet = cleanSnippet.split(/(?:\d+\.\s+[\d,]+\s*ج\.م\s*·|شقه للبيع في كمبوند بمدينه بدر)/)[0] || cleanSnippet;
-    const combinedBlock = `${hit.title}\n${mainSnippet}`;
+    const cleanTitle = siteId === 'facebook' ? hit.title.replace(/\s*\|\s*Facebook(?:\s*Marketplace)?\s*$/i, '').trim() : hit.title;
+    const combinedBlock = `${cleanTitle}\n${mainSnippet}`;
     const item = parseSingleTextBlock(combinedBlock, {
       company: portalInfo.company,
       url: hit.url,
@@ -2849,7 +2992,7 @@ async function scrapePortalViaStartpage(params: {
 
     // Respect explicit developer cues on Aqarmap/Nawy titles/snippets that may appear in title
     const titleInspection = inspectBrokerAndDeveloper({
-      title: hit.title,
+      title: cleanTitle,
       description: mainSnippet,
       sellerName: item['اسم المالك'] === 'غير محدد' ? '' : item['اسم المالك'],
       company: portalInfo.company,
@@ -3381,7 +3524,7 @@ export async function scrapeSpecificUrls(
 
   const warning =
     added.length === 0 && rejectionNotes.length > 0
-      ? `تم استبعاد الروابط لوجود مؤشرات وسيط أو مطور عقاري: ${rejectionNotes[0]}`
+      ? `تم استبعاد الروابط: ${rejectionNotes[0]}`
       : undefined;
 
   return { added, reports, groundedSources, warning };
@@ -3452,11 +3595,14 @@ export async function parseRawListingText(params: {
 
   if (
     filtered.accepted.length === 0 &&
-    (filtered.excludedBrokers > 0 || filtered.excludedDevelopers > 0)
+    filtered.rejectedReasons.length > 0
   ) {
-    const rejectWarning = `تم رفض الإعلان لأن الفحص رصد أنه ${
-      filtered.excludedDevelopers > 0 ? 'من مطور عقاري / طرح أولي' : 'من وسيط أو شركة عقارية'
-    }: ${filtered.rejectedReasons[0] || ''}`.trim();
+    const rejectWarning =
+      filtered.excludedBrokers > 0 || filtered.excludedDevelopers > 0
+        ? `تم رفض الإعلان لأن الفحص رصد أنه ${
+            filtered.excludedDevelopers > 0 ? 'من مطور عقاري / طرح أولي' : 'من وسيط أو شركة عقارية'
+          }: ${filtered.rejectedReasons[0] || ''}`.trim()
+        : `تم رفض الإعلان: ${filtered.rejectedReasons[0]}`;
     return {
       listings: [],
       warning: rejectWarning,
